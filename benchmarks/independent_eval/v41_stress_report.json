@@ -1,0 +1,75 @@
+{
+  "extract_resolutions_and_durations": {
+    "short_15s_480p": {
+      "cold_sec": 10.991,
+      "warm_ms": 13.37,
+      "frames": 30,
+      "ram_mb": 1828.2,
+      "vram_mb": 596.9,
+      "vram_peak_mb": 1480.5
+    },
+    "long_180s_480p": {
+      "cold_sec": 2.949,
+      "warm_ms": 19.41,
+      "frames": 180,
+      "ram_mb": 2019.9,
+      "vram_mb": 596.9,
+      "vram_peak_mb": 1480.5
+    },
+    "res_1080p_15s": {
+      "cold_sec": 0.676,
+      "warm_ms": 12.5,
+      "frames": 30,
+      "ram_mb": 1935.0,
+      "vram_mb": 596.9,
+      "vram_peak_mb": 1480.5
+    },
+    "res_2k_15s": {
+      "cold_sec": 0.826,
+      "warm_ms": 12.52,
+      "frames": 30,
+      "ram_mb": 1935.6,
+      "vram_mb": 596.9,
+      "vram_peak_mb": 1480.5
+    },
+    "res_4k_15s": {
+      "cold_sec": 1.336,
+      "warm_ms": 14.3,
+      "frames": 30,
+      "ram_mb": 1935.8,
+      "vram_mb": 596.9,
+      "vram_peak_mb": 1480.5
+    }
+  },
+  "db_120_insert_query_ms": 1408.31,
+  "db_120_count": 120,
+  "compare_60_pairs_sec": 0.179,
+  "compare_p50_ms": 2.84,
+  "compare_p95_ms": 4.0,
+  "concurrent_2worker_sec": 1.283,
+  "stability_10_cycles_mem": [
+    {
+      "cycle": 1,
+      "ram_mb": 1919.5,
+      "vram_mb": 605.0,
+      "vram_peak_mb": 1480.5
+    },
+    {
+      "cycle": 5,
+      "ram_mb": 1919.5,
+      "vram_mb": 605.0,
+      "vram_peak_mb": 1480.5
+    },
+    {
+      "cycle": 10,
+      "ram_mb": 1919.6,
+      "vram_mb": 605.0,
+      "vram_peak_mb": 1480.5
+    }
+  ],
+  "cpu_only_fallback": {
+    "cold_15s_sec": 14.011,
+    "overall_score": 100.0
+  },
+  "cache_disk_mb": 4.25
+}

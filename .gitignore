@@ -181,3 +181,16 @@ downloads/
 feature_cache/
 logs/
 www.youtube.com_cookies.txt
+benchmarks/corpus/
+benchmarks/tmp/
+benchmarks/results/
+benchmarks/independent_eval/dev_*/
+benchmarks/independent_eval/holdout*/
+benchmarks/independent_eval/**/*predictions*.json
+benchmarks/independent_eval/**/*_eval_summary.json
+benchmarks/independent_eval/**/*.csv
+benchmarks/independent_eval/**/download_log.json
+benchmarks/independent_eval/**/*run_meta.json
+.local_data/
+node_modules/
+dist/

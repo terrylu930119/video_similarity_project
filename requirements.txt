@@ -1,44 +1,37 @@
-# 基礎依賴
-numpy>=1.21.0
-Pillow>=8.0.0
+# 基礎與系統監控依賴
+numpy>=1.24.0
+Pillow>=10.0.0
 psutil>=6.0.0
-filelock>=3.0.0
-tqdm>=4.64.0
-matplotlib>=3.5.0
+filelock>=3.12.0
+scipy>=1.11.0
+scikit-learn>=1.3.0
 
-# 視頻處理相關依賴
-opencv-contrib-python>=4.5.0  # 包含 opencv-python 的所有功能
-ffmpeg-python>=0.2.0
-yt-dlp>=2024.05.27
-scikit-image>=0.19.0 
+# 影音解碼、處理與下載
+av>=14.0.0
+opencv-contrib-python>=4.8.0
+yt-dlp>=2026.10.21
+yt-dlp-ejs>=0.8.0
+librosa>=0.10.0
 
-# 音頻處理相關依賴
-librosa>=0.8.0
-soundfile>=0.10.0
-pydub>=0.25.1
-torchopenl3>=0.4.2
-
-# 機器學習與數據處理
-scikit-learn>=1.0.0
-fastdtw>=0.3.4
-scipy>=1.7.0
-
-# 超參數優化（訓練用）
-optuna>=3.0.0 
-
-# PyTorch 相關依賴（使用 CUDA 12.6，相容 Python 3.10）
+# PyTorch（CUDA 12.6，相容 Python 3.10）
 --extra-index-url https://download.pytorch.org/whl/cu126
 torch>=2.6.0,<2.7.0
 torchvision>=0.21.0,<0.22.0
 torchaudio>=2.6.0,<2.7.0
-torchlibrosa>=0.0.9
 
-# 自然語言處理與模型服務
-huggingface-hub[hf_xet]>=0.16.4
-sentence-transformers>=2.2.2
+# 視覺、語音與語意模型
+transformers>=4.48.0
+huggingface-hub[hf_xet]>=0.25.0
+sentence-transformers>=3.0.0
 faster-whisper>=1.1.1
 
-# API 路由
-fastapi>=0.100.0
-uvicorn[standard]>=0.23.0
-sse-starlette==3.0.2
+# 後端 API 與檔案上傳
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+sse-starlette>=2.1.0
+python-multipart>=0.0.12
+
+# 測試工具
+pytest>=8.0.0
+httpx>=0.27.0
+pytest-asyncio>=0.24.0

@@ -1,169 +1,41 @@
-# 🎬 影音比對系統 - 前端 API 整合指導
+# Video Similarity Studio V4.1 — API 整合指南
 
-## 🚀 快速開始 
-```javascript
-// 提交比對任務
-const response = await fetch('http://localhost:8000/api/compare', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    ref: 'https://youtu.be/example1',        // 參考影片 URL
-    comp: ['https://youtu.be/example2'],     // 要比對的影片 URL 陣列
-    interval: 'auto'                         // 抽幀間隔，預設 "auto"
-  })
-});
-const result = await response.json();
+所有端點皆掛載於 `/api` 前綴下（預設 `http://127.0.0.1:8000/api`，前端開發模式由 Vite proxy 轉發，可透過 `VITE_API_TARGET` 環境變數覆寫）。透過 `VSS_DATA_DIR` 可指定獨立資料庫與快取目錄。
 
-// 監聽 SSE
-const es = new EventSource('http://localhost:8000/api/events');
-es.onmessage = (e) => console.log(JSON.parse(e.data));
-```
+## 1. 媒體庫 (`/api/media`)
 
-## 📑 API 一覽表
-| 路徑           | 方法  | 用途           |
-| -------------- | ---- | ------------ |
-| `/api/compare` | POST | 提交影片比對任務     |
-| `/api/status`  | POST | 查詢任務進度       |
-| `/api/cancel`  | POST | 取消比對任務       |
-| `/api/events`  | GET  | 接收實時事件 (SSE) |
+- `GET /api/media?source_type=&q=&sort_by=updated_at&limit=200`：列出已匯入媒體（`sort_by`: `"updated_at"` | `"title"` | `"duration"`）。
+- `POST /api/media/upload` (`multipart/form-data`, field `file`)：上傳本機影片，驗證可解碼後寫入並自動產生縮圖（損壞檔案直接拒絕且不留暫存檔）。
+- `POST /api/media/import-local` (`{ paths, directory, recursive }`)：免複製直接索引本機檔案或資料夾。
+- `POST /api/media/import-urls` (`{ urls, probe_metadata }`)：驗證 `http://`/`https://` 網址並匯入 YouTube / Bilibili / 直連來源。
+- `GET /api/media/{id}/thumbnail` / `GET /api/media/{id}/stream`：縮圖與支援 `HTTP Range (206)` 的影片串流。
+- `DELETE /api/media/{id}`：刪除媒體項目。
 
+## 2. 比對任務與多模態輸出契約 (`/api/jobs`, `/api/events`)
 
-## 📡 API 詳解
+- `POST /api/jobs`：建立並啟動統一多模態比對任務（固定執行完整 Visual + Audio + Text 分析；`pipeline_mode` 欄位僅保留向後相容）。
+  - `mode`: `"one_to_many"` | `"all_pairs"`
+  - `ref_source`: 參考影片 ID、路徑或網址（`one_to_many` 必填）
+  - `target_sources`: 目標影片 ID、路徑或網址陣列
+  - `resolution`: `"480p"`（預設）| `"360p"` | `"720p"` | `"1080p"`
+- `GET /api/jobs` / `GET /api/jobs/{id}`：查詢任務進度、項目日誌與比對結果。每筆結果包含獨立 `modalities` 物件（`visual`、`audio`、`text`）：
+  - `status`: `"matched"` | `"not_matched"` | `"semantic_only"` | `"unavailable"` | `"insufficient_data"` | `"error"`
+  - `score`: 不可用或失敗時固定為 `null`（不會回傳 `0%`）
+  - `confidence`、`coverage_ref`、`coverage_target`、`matched_segments`
+  - `text` 額外包含 `relation`（`verbatim_overlap` / `cross_lingual_match` / `semantic_similar` / `unrelated`）、`semantic_score` 與 `lexical_score`。
+- `GET /api/jobs/{id}/events` / `GET /api/events`：SSE 即時事件串流（`snapshot`, `item_progress`, `item_error`, `result`, `job_status`）。
+- `POST /api/jobs/{id}/cancel`：協作式取消進行中的任務（含 FFmpeg / PyAV 解碼）。
+- `POST /api/jobs/{id}/retry-failed`：僅重試失敗或因重啟中斷的項目。
+- `GET /api/jobs/{id}/export?format=json|csv`：匯出報表（CSV 包含 `visual_status`, `audio_status`, `text_status`, `text_relation`，不可用模態分數輸出空白）。
 
-### 1. POST `/api/compare`
-#### 請求 JSON
-```json
-{
-  "ref": "https://youtu.be/example1",        // 參考影片 URL (必填)
-  "comp": ["https://youtu.be/example2"],     // 要比對的影片 URL 陣列 (必填)
-  "interval": "auto",                        // 抽幀間隔："auto"|"0.5"|"1"|"2"|"5" (選填，預設"auto")
-  "keep": false,                             // 是否保留中間檔案 (選填，預設false)
-  "allow_self": false                        // 是否允許與自己比對 (選填，預設false)
-}
-```
-#### 回應 JSON
-```json
-{
-  "task_ids": [],                            // 任務ID陣列，初始為空，實際ID透過SSE hello事件提供
-  "cmd": ["python","-m","cli.main","--ref","https://youtu.be/example1","--comp","https://youtu.be/example2"]  // 除錯用命令列陣列
-}
-```
-- task_ids 初始可能為空，實際 ID 會透過 SSE hello 事件提供。
-- **錯誤碼**  
-  - 409: 已有任務 → UI 提示「已有比對任務進行中」
-  - 422: 請求格式錯誤 → 提示使用者檢查參數
+## 3. 人工審核 (`/api/results`)
 
+- `PATCH /api/results/{id}/review` (`{ review_status, review_note }`)：更新人工審核狀態（`unreviewed` | `confirmed` | `false_positive` | `flagged`）。
+- `POST /api/results/batch-review` (`{ result_ids, review_status, review_note }`)：批次更新審核狀態。
 
-### 2. POST `/api/status`
-#### 請求 JSON
-```json
-{
-  "ref": "https://youtu.be/example1",        // 參考影片 URL (必填)
-  "comp": ["https://youtu.be/example2"]      // 要比對的影片 URL 陣列 (必填)
-}
-```
-#### 回應 JSON
-```json
-[
-  {
-    "url": "https://youtu.be/example1",      // 影片 URL
-    "phase": "download",                     // 處理階段：queued|download|transcribe|extract|compare
-    "percent": 30,                           // 進度百分比 (0-100)
-    "cached_flags": {                        // 快取檔案標記
-      "video": true,                         // 是否已下載影片檔
-      "transcript": false,                   // 是否已取得轉錄文本檔
-      "frames": false                        // 是否已抽取影格圖像
-    }
-  }
-]
-```
+## 4. 來源授權、設定與硬體監控
 
-
-### 3. POST `/api/cancel`
-#### 請求 JSON
-```json
-{ 
-  "task_ids": ["abc123def4"]                 // 要取消的任務 ID 陣列 (必填)
-}
-```
-#### 回應 JSON
-```json
-{ 
-  "ok": true,                                // 操作是否成功
-  "killed": true                             // 是否已終止任務程序
-}
-```
-
-
-## 🔄 SSE 事件 (`GET /api/events`)
-### hello
-```json
-{
-  "type": "hello",                           // 事件類型
-  "ref": {                                   // 參考影片資訊
-    "task_id": "ref-1",                      // 參考影片任務ID
-    "url": "https://youtu.be/example1"       // 參考影片URL
-  },
-  "targets": [{                              // 目標影片陣列
-    "task_id": "abc123def4",                 // 目標影片任務ID
-    "url": "https://youtu.be/example2"       // 目標影片URL
-  }]
-}
-```
-### progress
-```json
-{
-  "type": "progress",                        // 事件類型
-  "task_id": "abc123def4",                   // 任務ID
-  "url": "https://youtu.be/example2",        // 影片URL
-  "ref_url": "https://youtu.be/example1",    // 參考影片URL
-  "phase": "download",                       // 處理階段：queued|download|transcribe|extract|compare
-  "percent": 50,                             // 進度百分比 (0-100)
-  "msg": "下載中..."                         // 可選的狀態訊息
-}
-```
-### done
-```json
-{
-  "type": "done",                            // 事件類型
-  "task_id": "abc123def4",                   // 任務ID
-  "url": "https://youtu.be/example2",        // 影片URL
-  "ref_url": "https://youtu.be/example1",    // 參考影片URL
-  "score": 87.2,                             // 整體相似度分數 (0-100)
-  "visual": 80,                              // 畫面相似度分數 (0-100)
-  "audio": 92,                               // 音訊相似度分數 (0-100)
-  "text": 85,                                // 文本相似度分數 (0-100)
-  "text_meaningful": true,                   // 文本內容是否有效
-  "text_status": "ok"                        // 文本狀態描述
-}
-```
-### canceled
-```json
-{
-  "type": "canceled",                        // 事件類型
-  "task_id": "abc123def4",                   // 任務ID
-  "url": "https://youtu.be/example2",        // 影片URL
-  "ref_url": "https://youtu.be/example1"     // 參考影片URL
-}
-```
-
-## 📊 任務生命週期
-```bash
-queued → download → transcribe/subtitle → extract → audio/image/text → compare → done
-                          ↓
-                       canceled
-```
-
-## ✅ 前置驗證規則
-- `comp` 陣列：1 ~ 10 筆
-- `interval`:`"auto" | "0.5" | "1" | "2" | "5"`
-- URL 必須為 YouTube / Bilibili / 支援網站
-
-## 🛠️ 最佳實踐
-- SSE 去重：以 (`task_id, type, phase`) 當 key，避免重複渲染
-- 錯誤碼對應 UI：
-  - 409 → 提醒等待/取消舊任務
-  - 422 → 提示輸入有誤
-  - 500 → 提供「重試」按鈕
-- 斷線恢復：SSE 斷線後 → 先呼叫 `/api/status` → 再重連 SSE
-- 生產安全性：建議加上 API key / JWT 與限定 CORS
+- `GET /api/sources/status`、`POST /api/sources/{site}/auth`、`DELETE /api/sources/{site}/auth`、`POST /api/sources/{site}/test`
+- `GET /api/settings`、`PATCH /api/settings`
+- `GET /api/system/telemetry`、`POST /api/system/models/unload`、`POST /api/system/cache/clear`
+- `GET /api/health`：回傳 `{"ok": true, "version": "4.1.0", "pipeline_version": "v4.1"}`。

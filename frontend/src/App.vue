@@ -1,84 +1,244 @@
-<script setup>
-// =============== 影片相似度比對系統 - 主應用程式組件 ===============
-// 功能：整合所有子組件，管理整體狀態，提供完整的影片比對功能
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  Activity,
+  Film,
+  FolderKanban,
+  History,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Sun,
+  Monitor,
+} from 'lucide-vue-next'
+import { useTelemetry } from '@/composables/useTelemetry'
+import { useTheme } from '@/composables/useTheme'
+import { useWorkspace } from '@/composables/useWorkspace'
+import CompareWorkspace from '@/views/CompareWorkspace.vue'
+import HistoryView from '@/views/HistoryView.vue'
+import MediaLibraryView from '@/views/MediaLibraryView.vue'
+import SettingsView from '@/views/SettingsView.vue'
 
-import { nextTick } from 'vue'
-import InputPanel from '@/components/InputPanel.vue'      // 輸入面板組件：影片輸入和參數設定
-import QueuePanel from '@/components/QueuePanel.vue'      // 佇列面板組件：任務管理和進度追蹤
-import ResultsGrid from '@/components/ResultsGrid.vue'    // 結果網格組件：比對結果顯示
-import { useCompare } from '@/composables/useCompare'    // 核心邏輯組合式函數
+const ws = useWorkspace()
+const { telemetry } = useTelemetry()
+const { themeMode, cycleTheme } = useTheme()
 
-// ──────────────── 使用核心邏輯組合式函數 ────────────────
-// 直接解構：拿到的就是 ref 本體，v-model 會正確改 .value
-const {
-  // =============== 狀態變數（State） ===============
-  refUrl, listInput, chips, interval, keep,    // 表單輸入狀態
-  loading, running, tasks, results,            // 執行狀態和資料
-
-  // =============== 計算屬性（Derived） ===============
-  canStart, sortedResults, overallPercent, doneCount, totalCount,  // 派生狀態
-
-  // =============== 方法函數（Methods） ===============
-  addChips, removeChip, clearAll, submit, stopAll, cancelTask,    // 業務邏輯方法
-
-  // =============== 工具函數（Utils） ===============
-  labelFor,  // 影片標籤生成函數
-} = useCompare()
+const collapsed = ref(false)
+const isRailCollapsed = computed(
+  () => collapsed.value || (ws.activeTab.value === 'workspace' && !!ws.selectedResult.value)
+)
 </script>
 
 <template>
-  <!-- 主應用程式容器 -->
-  <div class="container">
-    <!-- 頁面標題區域 -->
-    <h1 class="title">影音比對系統</h1>
-    <p class="subtitle">輸入參考影片與多支待比對影片，設定參數後開始分析；可即時查看進度與結果。</p>
+  <div class="app-shell">
+    <aside class="nav-rail" :class="{ collapsed: isRailCollapsed }">
+      <div class="rail-header">
+        <div v-if="!isRailCollapsed" class="brand">
+          <div class="brand-dot" />
+          <span>Similarity Studio</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" title="收合側欄" @click="collapsed = !collapsed">
+          <PanelLeftOpen v-if="isRailCollapsed" :size="15" />
+          <PanelLeftClose v-else :size="15" />
+        </button>
+      </div>
 
-    <!-- 主要功能區域：雙欄佈局 -->
-    <div class="grid grid-2">
-      <!-- 左欄：輸入面板 -->
-      <section class="card">
-        <InputPanel
-          v-model:refUrl="refUrl"
-          v-model:listInput="listInput"
-          v-model:chips="chips"
-          v-model:interval="interval"
-          v-model:keep="keep"
-          :can-start="canStart"
-          :loading="loading"
-          :overall="{ done: doneCount, total: totalCount, percent: overallPercent }"
-          :label-for="labelFor"
-          @add-chips="addChips"
-          @remove-chip="removeChip"
-          @clear-all="clearAll"
-          @submit="async () => { console.log('[App] submit fired'); await nextTick(); submit() }"
-        />
-        <!-- 參考影片URL雙向綁定、影片列表輸入雙向綁定、影片標籤陣列雙向綁定、抽幀間隔雙向綁定、保留檔案選項雙向綁定、是否可以開始比對、載入狀態、整體進度資訊、影片標籤生成函數、添加影片標籤事件、移除影片標籤事件、清除所有資料事件、提交比對任務事件 -->
-      </section>
+      <nav class="rail-nav">
+        <button
+          class="nav-item"
+          :class="{ active: ws.activeTab.value === 'workspace' }"
+          @click="ws.activeTab.value = 'workspace'"
+        >
+          <FolderKanban :size="16" />
+          <span v-if="!isRailCollapsed">比對工作台</span>
+          <span v-if="!isRailCollapsed && ws.isRunning.value" class="live-dot" />
+        </button>
+        <button
+          class="nav-item"
+          :class="{ active: ws.activeTab.value === 'library' }"
+          @click="ws.activeTab.value = 'library'"
+        >
+          <Film :size="16" />
+          <span v-if="!isRailCollapsed">媒體庫</span>
+        </button>
+        <button
+          class="nav-item"
+          :class="{ active: ws.activeTab.value === 'history' }"
+          @click="ws.activeTab.value = 'history'"
+        >
+          <History :size="16" />
+          <span v-if="!isRailCollapsed">任務紀錄</span>
+        </button>
+        <button
+          class="nav-item"
+          :class="{ active: ws.activeTab.value === 'settings' }"
+          @click="ws.activeTab.value = 'settings'"
+        >
+          <Settings :size="16" />
+          <span v-if="!isRailCollapsed">來源與設定</span>
+        </button>
+      </nav>
 
-      <!-- 右欄：任務佇列面板 -->
-      <aside class="card queue-panel">
-        <QueuePanel
-          :tasks="tasks"
-          :running="running"
-          @cancel="cancelTask"
-          @stop-all="stopAll"
-        />
-        <!-- 任務陣列、執行狀態、取消任務事件、停止所有任務事件 -->
-      </aside>
-    </div>
+      <div class="rail-footer">
+        <div v-if="telemetry && !isRailCollapsed" class="telemetry-card">
+          <div class="tel-line">
+            <Activity :size="12" />
+            <span>{{ telemetry.gpu_available ? 'GPU 就緒' : 'CPU 模式' }}</span>
+            <span class="mono">{{ telemetry.vram_allocated_mb }}MB</span>
+          </div>
+          <div class="tel-sub mono">RAM {{ telemetry.ram_process_mb }}MB · 快取 {{ telemetry.cache_size_mb }}MB</div>
+        </div>
 
-    <!-- 結果顯示區域：獨立卡片 -->
-    <section class="card" style="margin-top:16px">
-      <h3>比對結果</h3>
-      <ResultsGrid 
-        :results="sortedResults"
-        :label-for="labelFor"
-      />
-      <!-- 排序後的比對結果、影片標籤生成函數 -->
-    </section>
+        <button class="nav-item" title="切換主題" @click="cycleTheme">
+          <Moon v-if="themeMode === 'dark'" :size="15" />
+          <Sun v-else-if="themeMode === 'light'" :size="15" />
+          <Monitor v-else :size="15" />
+          <span v-if="!isRailCollapsed">
+            {{ themeMode === 'dark' ? '深色主題' : themeMode === 'light' ? '淺色主題' : '跟隨系統' }}
+          </span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-canvas">
+      <CompareWorkspace v-if="ws.activeTab.value === 'workspace'" />
+      <MediaLibraryView v-else-if="ws.activeTab.value === 'library'" />
+      <HistoryView v-else-if="ws.activeTab.value === 'history'" />
+      <SettingsView v-else />
+    </main>
   </div>
 </template>
 
 <style scoped>
-/* 此組件使用全域樣式，無需額外的scoped樣式 */
+.app-shell {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
+.nav-rail {
+  width: var(--sidebar-width);
+  min-width: var(--sidebar-width);
+  height: 100%;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 8px;
+  transition: width var(--ease-ui), min-width var(--ease-ui);
+}
+
+.nav-rail.collapsed {
+  width: 56px;
+  min-width: 56px;
+}
+
+.rail-header {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
+}
+
+.brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.rail-nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-item {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background var(--ease-ui), color var(--ease-ui);
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.nav-item.active {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.live-dot {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-success);
+}
+
+.rail-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.telemetry-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tel-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.tel-line > span:last-child {
+  margin-left: auto;
+  color: var(--text-primary);
+}
+
+.tel-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.main-canvas {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
 </style>
