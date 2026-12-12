@@ -30,7 +30,7 @@ const reviewFilter = ref<'all' | ReviewStatus>('all')
 const sortBy = ref<'overall' | 'visual' | 'audio' | 'text'>('overall')
 
 const { activeJob: job, showBuilder, selectedResult, isRunning, workspaceError, reconnecting } = ws
-const view = ref<'list' | 'inspect' | null>(null)
+const view = ws.resultView
 const inspecting = computed(
   () =>
     !!selectedResult.value &&
@@ -40,7 +40,6 @@ const inspecting = computed(
 watch(
   () => job.value?.id,
   () => {
-    view.value = null
     queuedIds.value = []
     resetFilters()
   }
@@ -236,7 +235,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
           <p>{{ it.message || '等待處理' }}</p>
         </div>
         <progress max="100" :value="it.percent || 0" />
-        <span>{{ it.percent || 0 }}%</span>
+        <span>{{ Math.round(it.percent || 0) }}%</span>
       </div>
     </div>
     <template v-else-if="totalResultsCount">
@@ -438,7 +437,13 @@ summary svg {
   font-size: var(--small);
   overflow-wrap: anywhere;
 }
+.progress-item > span {
+  flex: 0 0 4em;
+  text-align: right;
+  font-variant-numeric: lining-nums tabular-nums;
+}
 .progress-item progress {
+  flex: 0 0 20%;
   width: 20%;
 }
 .thumb {

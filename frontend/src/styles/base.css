@@ -1,3 +1,27 @@
+@font-face {
+  font-family: 'AnthropicSerif';
+  src: url('/fonts/AnthropicSerif-Romans.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicSerif';
+  src: url('/fonts/AnthropicSerif-Italics.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicMono';
+  src: url('/fonts/AnthropicMono.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 *,
 *::before,
 *::after {
@@ -19,21 +43,21 @@ body,
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: 'cv11', 'ss01';
+  font-variant-numeric: lining-nums;
 }
 
 ::selection {
   background: var(--accent-soft);
 }
 
-.mono {
+pre, code, pre *, code *, kbd, samp, .mono {
   font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
   letter-spacing: -0.01em;
 }
 
 .tabular {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .muted {
@@ -589,5 +613,47 @@ button:focus-visible {
   }
   .kbd {
     display: none;
+  }
+}
+
+/* Keep native keyboard navigation and use the top layer for the menu. */
+@supports (appearance: base-select) {
+  select.select, select.select::picker(select) {
+    appearance: base-select;
+  }
+  select.select {
+    background-image: none;
+    align-items: center;
+    padding-right: 12px;
+  }
+  select.select::picker-icon {
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+  select.select::picker(select) {
+    margin-block: 5px;
+    padding: 5px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 8px 28px #0002;
+    font: inherit;
+  }
+  select.select option {
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  select.select option:checked {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  select.select option:is(:hover, :focus-visible) {
+    background: var(--bg-hover);
+  }
+  select.select option::checkmark {
+    order: 1;
+    margin-left: auto;
   }
 }

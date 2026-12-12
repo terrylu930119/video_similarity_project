@@ -37,6 +37,8 @@ const submitting = ref(false)
 const workspaceError = ref<string | null>(null)
 /** Comparison Builder visibility (always shown when there is no active job). */
 const builderOpen = ref(false)
+const resultView = ref<'list' | 'inspect' | null>(null)
+watch(() => activeJob.value?.id, () => { resultView.value = null }, { flush: 'sync' })
 
 function stubFromItem(it: JobItem): MediaItem {
   return {
@@ -112,7 +114,7 @@ function connectJobSse(jobId: string) {
       const it = activeJob.value.items.find((x) => x.id === data.item_id)
       if (it) {
         it.phase = data.phase
-        it.percent = data.percent
+        it.percent = Math.max(it.percent || 0, Math.min(100, data.percent))
         it.message = data.msg
         it.status = data.percent >= 100 ? 'completed' : 'running'
         if (data.msg) it.logs = [...(it.logs || []), data.msg]
@@ -334,7 +336,7 @@ export function useWorkspace() {
         workspaceError.value = '無法讀取設定，暫用預設值。'
       })
     const lastId = sessionStorage.getItem('vss_active_job_id')
-    if (lastId && !activeJob.value) {
+    if (lastId && !activeJob.value && !history.state?.studio?.job) {
       openJob(lastId, true).catch(() => sessionStorage.removeItem('vss_active_job_id'))
     }
   }
@@ -376,6 +378,7 @@ export function useWorkspace() {
     canStart,
     pairCount,
     builderOpen,
+    resultView,
     showBuilder,
     openBuilder,
     closeBuilder,

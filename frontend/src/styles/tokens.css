@@ -1,8 +1,6 @@
 :root {
-  --font-sans:
-    'Segoe UI', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', -apple-system,
-    BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+  --font-sans: 'AnthropicSerif', Georgia, 'Noto Serif TC', 'Source Han Serif TC', 'Microsoft JhengHei', serif;
+  --font-mono: 'AnthropicMono', Consolas, 'Microsoft JhengHei', monospace;
 
   --radius-xs: 4px;
   --radius-sm: 8px;

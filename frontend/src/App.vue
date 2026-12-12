@@ -11,6 +11,7 @@ import {
   Monitor,
   SquarePlus,
 } from 'lucide-vue-next'
+import { useStudioHistory } from '@/composables/useStudioHistory'
 import { useTelemetry } from '@/composables/useTelemetry'
 import { useTheme } from '@/composables/useTheme'
 import { useWorkspace } from '@/composables/useWorkspace'
@@ -23,6 +24,7 @@ const { telemetry } = useTelemetry()
 const { themeMode, setTheme } = useTheme()
 const { activeTab, activeJob, isRunning, showBuilder, builderOpen, openBuilder, refMedia, targetMedias } =
   useWorkspace()
+useStudioHistory()
 const collapsed = ref(localStorage.getItem('studio_rail') === 'compact')
 const current = computed(() => (activeTab.value === 'workspace' && showBuilder.value ? 'new' : activeTab.value))
 const entries = [
@@ -70,7 +72,7 @@ function toggleRail() {
           />
           <path d="M20 17v6l4.7-3Z" fill="var(--accent-text)" />
         </svg>
-        <strong>Video Similarity<br />Studio <small>4.2</small></strong>
+        <strong>Video Similarity<br />Studio</strong>
       </header>
       <nav aria-label="主要導覽">
         <button
@@ -151,12 +153,6 @@ strong {
   font-size: 16px;
   line-height: 1.23;
   letter-spacing: -0.45px;
-}
-small {
-  font-weight: 500;
-  color: var(--text-muted);
-  margin-left: 3px;
-  font-size: 12px;
 }
 nav {
   display: flex;

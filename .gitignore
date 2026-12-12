@@ -194,3 +194,4 @@ benchmarks/independent_eval/**/*run_meta.json
 .local_data/
 node_modules/
 dist/
+/frontend/public/fonts/Anthropic*.woff2

@@ -343,7 +343,31 @@ function onLaneMove(tr: Track, e: MouseEvent) {
   hover.value = { track: tr, ratio, x, time, seg }
 }
 
-function onLaneClick(tr: Track, e: MouseEvent) {
+let drag: { id: number; playing: Track[] } | null = null
+
+function beginDrag(tr: Track, e: PointerEvent) {
+  if (drag || e.button !== 0 || !e.isPrimary) return
+  const lane = e.currentTarget as HTMLElement
+  lane.setPointerCapture(e.pointerId)
+  const tracks: Track[] = syncLock.value ? ['ref', 'tgt'] : [tr]
+  const playing = tracks.filter((track) => el(track)?.paused === false)
+  drag = { id: e.pointerId, playing }
+  playing.forEach(pauseTrack)
+  dragLane(tr, e)
+}
+
+function endDrag(e: PointerEvent) {
+  if (drag?.id !== e.pointerId) return
+  const { playing } = drag
+  drag = null
+  hover.value = null
+  playing.forEach(playTrack)
+}
+
+function dragLane(tr: Track, e: PointerEvent) {
+  onLaneMove(tr, e)
+  if (drag?.id !== e.pointerId) return
+  if (hover.value) hover.value.seg = -1
   const lane = e.currentTarget as HTMLElement
   const rect = lane.getBoundingClientRect()
   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
@@ -581,7 +605,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
         <span class="section-label">重合時間軸</span>
         <span v-if="syncLock && linkedRate !== 1" class="mono">目標 {{ linkedRate.toFixed(2) }}×</span>
         <span class="tl-hint">
-          <template v-if="segments.length">{{ segments.length }} 段重合 · 點擊片段兩軌同步跳轉</template>
+          <template v-if="segments.length">{{ segments.length }} 段重合 · 點擊或拖曳時間軸定位</template>
           <template v-else>未偵測到重合片段</template>
         </span>
       </div>
@@ -600,7 +624,11 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
         </div>
 
         <div ref="lanesEl" class="tl-lanes" @mouseleave="hover = null">
-          <div class="lane lane-ref" @mousemove="onLaneMove('ref', $event)" @click="onLaneClick('ref', $event)">
+          <div class="lane lane-ref"
+            @pointerdown="beginDrag('ref', $event)"
+            @pointermove="dragLane('ref', $event)"
+            @lostpointercapture="endDrag"
+          >
             <button
               v-for="(seg, i) in segments"
               :key="'r' + i"
@@ -609,7 +637,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
               :data-seg="i"
               :style="segStyle(seg.ref_start, seg.ref_end, refTotal)"
               :aria-label="`重合片段 ${i + 1}`"
-              @click.stop="seekSegment(i)"
+              @click.stop="$event.detail === 0 && seekSegment(i)"
             >
               <span v-if="segBox(seg.ref_start, seg.ref_end, refTotal).width > 5" class="seg-num mono">{{
                 i + 1
@@ -636,7 +664,11 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
             />
           </svg>
 
-          <div class="lane lane-tgt" @mousemove="onLaneMove('tgt', $event)" @click="onLaneClick('tgt', $event)">
+          <div class="lane lane-tgt"
+            @pointerdown="beginDrag('tgt', $event)"
+            @pointermove="dragLane('tgt', $event)"
+            @lostpointercapture="endDrag"
+          >
             <button
               v-for="(seg, i) in segments"
               :key="'t' + i"
@@ -645,7 +677,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
               :data-seg="i"
               :style="segStyle(seg.target_start, seg.target_end, tgtTotal)"
               :aria-label="`重合片段 ${i + 1}`"
-              @click.stop="seekSegment(i)"
+              @click.stop="$event.detail === 0 && seekSegment(i)"
             >
               <span v-if="segBox(seg.target_start, seg.target_end, tgtTotal).width > 5" class="seg-num mono">{{
                 i + 1
@@ -670,7 +702,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
                 {{ formatTimecode(hoverSeg.target_end) }}
               </div>
               <div class="tip-foot">
-                長度 {{ hoverSeg.duration.toFixed(1) }}s · 倍速 {{ hoverSeg.speed_ratio.toFixed(2) }}× · 點擊跳轉
+                長度 {{ hoverSeg.duration.toFixed(1) }}s · 倍速 {{ hoverSeg.speed_ratio.toFixed(2) }}×
               </div>
             </template>
             <template v-else>
@@ -839,7 +871,9 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 }
 .scrub {
   position: absolute;
-  bottom: 6px;
+  bottom: 0;
+  height: 28px;
+  touch-action: none;
   left: 4%;
   width: 92%;
   opacity: 0;
@@ -849,6 +883,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   accent-color: var(--target-bar);
 }
 .stage:hover .scrub,
+.scrub:active,
 .scrub:focus-visible {
   opacity: 1;
 }
@@ -1015,7 +1050,9 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   border-radius: var(--radius-xs);
   background: var(--bg-input);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
-  cursor: crosshair;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
 }
 
 .links {
