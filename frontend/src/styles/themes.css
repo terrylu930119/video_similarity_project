@@ -1,13 +1,13 @@
 /*
- * Dark — obsidian / charcoal layers, hairline borders, restrained slate-indigo accent.
+ * Dark — obsidian / charcoal layers, hairline borders, restrained jade accent.
  * Light — warm alabaster / stone paper, slate ink. Hand-tuned, not an inversion.
  */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg-app: #0d0e10;
-  --bg-sidebar: #111214;
-  --bg-surface: #141518;
-  --bg-elevated: #1a1c20;
+  --bg-app: #101417;
+  --bg-sidebar: #141a1d;
+  --bg-surface: #181f23;
+  --bg-elevated: #20282c;
   --bg-hover: #202328;
   --bg-active: #262a31;
   --bg-input: #0f1013;
@@ -16,21 +16,21 @@
 
   --border-subtle: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.13);
-  --border-focus: rgba(132, 144, 240, 0.55);
+  --border-focus: rgba(105, 232, 206, 0.55);
 
   --text-primary: #e9eaed;
   --text-secondary: #a1a6af;
-  --text-muted: #6c717b;
-  --text-faint: #4b4f57;
+  --text-muted: #9aabb2;
+  --text-faint: #919ca6;
 
-  --accent: #6772d9;
-  --accent-hover: #7580e4;
-  --accent-soft: rgba(103, 114, 217, 0.15);
-  --accent-ink: #a9b1f5;
+  --accent: #087662;
+  --accent-hover: #096b5c;
+  --accent-soft: rgba(65, 205, 176, 0.15);
+  --accent-ink: #64dfc7;
   --accent-text: #ffffff;
 
-  --track-ref: #7d88ea;
-  --track-ref-soft: rgba(125, 136, 234, 0.16);
+  --track-ref: #42c7ab;
+  --track-ref-soft: rgba(66, 199, 171, 0.16);
   --track-tgt: #d9a24e;
   --track-tgt-soft: rgba(217, 162, 78, 0.16);
   --playhead: #f1f2f4;
@@ -66,17 +66,17 @@
 
   --text-primary: #1d1c1a;
   --text-secondary: #57534d;
-  --text-muted: #8a857c;
-  --text-faint: #b3aea4;
+  --text-muted: #686660;
+  --text-faint: #6e6964;
 
-  --accent: #4b56c4;
-  --accent-hover: #414bb2;
-  --accent-soft: rgba(75, 86, 196, 0.1);
-  --accent-ink: #3d47ae;
+  --accent: #006a5a;
+  --accent-hover: #00594b;
+  --accent-soft: rgba(0, 120, 99, 0.1);
+  --accent-ink: #006754;
   --accent-text: #ffffff;
 
-  --track-ref: #4f5ac8;
-  --track-ref-soft: rgba(79, 90, 200, 0.12);
+  --track-ref: #087965;
+  --track-ref-soft: rgba(8, 121, 101, 0.12);
   --track-tgt: #b5781c;
   --track-tgt-soft: rgba(181, 120, 28, 0.13);
   --playhead: #1d1c1a;

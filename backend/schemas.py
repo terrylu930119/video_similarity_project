@@ -5,7 +5,7 @@ Pydantic v2 request and response schemas for the V2 REST API.
 from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ImportLocalReq(BaseModel):
@@ -19,15 +19,26 @@ class ImportUrlsReq(BaseModel):
     probe_metadata: bool = True
 
 
-class CreateJobReq(BaseModel):
+class ComparisonOptions(BaseModel):
+    resolution: Optional[Literal["360p", "480p", "720p", "1080p"]] = None
+    sample_fps: Optional[float] = Field(None, gt=0, le=10)
+    match_threshold: Optional[float] = Field(None, ge=0, le=100)
+    weights: Optional[Dict[str, float]] = None
+
+    @field_validator("weights")
+    @classmethod
+    def check_weights(cls, values):
+        if values is not None and (set(values) != {"visual", "audio", "text"}
+                                   or not all(0 < w <= 1 for w in values.values())):
+            raise ValueError("視覺、音訊與文本權重皆須大於 0 且不超過 1")
+        return values
+
+
+class CreateJobReq(ComparisonOptions):
     mode: Literal["one_to_many", "all_pairs"] = "one_to_many"
     pipeline_mode: Optional[str] = "multimodal"  # deprecated; unified always-full multimodal
     ref_source: Optional[str] = None        # media_id OR URL OR local path
     target_sources: List[str] = Field(default_factory=list)  # list of media_ids, URLs, or local paths
-    resolution: str = "480p"
-    sample_fps: Optional[float] = None
-    match_threshold: float = 60.0
-    weights: Optional[Dict[str, float]] = None
 
 
 class ReviewUpdateReq(BaseModel):
@@ -41,13 +52,8 @@ class BatchReviewReq(BaseModel):
     review_note: str = ""
 
 
-class SettingsPatchReq(BaseModel):
-    pipeline_mode: Optional[str] = None
-    resolution: Optional[str] = None
-    match_threshold: Optional[float] = None
-    weights: Optional[Dict[str, float]] = None
-    whisper_model: Optional[str] = None
-    sample_fps: Optional[float] = None
+class SettingsPatchReq(ComparisonOptions):
+    whisper_model: Optional[Literal["small", "medium"]] = None
 
 
 class SiteAuthReq(BaseModel):

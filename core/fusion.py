@@ -54,6 +54,7 @@ def fuse_modalities(
     text_res: Dict[str, Any],
     weights: Optional[Dict[str, float]] = None,
     text_v41_matching: bool = True,
+    match_threshold: float = 0.60,
 ) -> Dict[str, Any]:
     w = dict(weights or DEFAULT_WEIGHTS)
     v = float(visual_res.get("visual_score", 0.0))
@@ -121,20 +122,42 @@ def fuse_modalities(
 
     # Audio-driven timeline fallback for AMVs / re-cut videos sharing the same song
     audio_segs = audio_res.get("audio_segments") or []
-    if (not segments or v < 0.35) and audio_ok and a >= 0.55 and audio_segs:
+    # Prefer the higher-frequency audio clock for a single shared excerpt
+    # only when both modalities overlap on both sides. Preserve separate edits.
+    def overlaps(x, y, side):
+        start, end = side + "_start", side + "_end"
+        shared = min(x[end], y[end]) - max(x[start], y[start])
+        return shared > 0.5 * min(x[end] - x[start], y[end] - y[start])
+
+    use_audio_clock = (
+        len(segments) == len(audio_segs) == 1 and a >= 0.60
+        and max(audio_res.get("audio_coverage_ref", 0), audio_res.get("audio_coverage_target", 0)) >= 0.85
+        and (min(cov_ref, cov_tgt) < 0.80
+             or (a >= 0.80 and abs(audio_segs[0].get("speed_ratio", 1.0) - 1) > 0.05))
+        and all(overlaps(segments[0], audio_segs[0], side) for side in ("ref", "target"))
+    )
+    if (not segments or v < 0.35 or use_audio_clock) and audio_ok and a >= 0.55 and audio_segs:
         segments = audio_segs
         cov_ref = float(audio_res.get("audio_coverage_ref", cov_ref))
         cov_tgt = float(audio_res.get("audio_coverage_target", cov_tgt))
         lag_sec = float(audio_res.get("audio_lag_seconds", lag_sec))
-    elif (not segments) and text_ok and t >= 0.70 and (text_res.get("text_segments") or []):
+    elif (not segments) and text_ok and text_allows_boost and t >= 0.60 and (text_res.get("text_segments") or []):
         segments = text_res["text_segments"]
         cov_ref = float(text_res.get("text_coverage_ref", cov_ref))
         cov_tgt = float(text_res.get("text_coverage_target", cov_tgt))
+
+    speed_ratio = float(visual_res.get("speed_ratio", 1.0))
+    if segments and segments is not visual_res.get("matched_segments"):
+        primary = max(segments, key=lambda seg: seg["duration"] * seg["confidence"])
+        lag_sec = primary["ref_start"] - primary["target_start"]
+        speed_ratio = primary.get("speed_ratio", 1.0)
+        matched_dur = sum(seg["duration"] for seg in segments)
 
     match_type = classify_match(
         overall, v, a, t if text_ok else 0.0,
         cov_ref, cov_tgt, audio_ok, text_ok,
         has_verified_segment=has_verified_seg,
+        match_threshold=match_threshold,
         text_relation=text_rel,
         text_v41_matching=text_v41_matching,
     )
@@ -201,7 +224,7 @@ def fuse_modalities(
         "verification_flags": list(visual_res.get("verification_flags") or []),
         "coverage_ref": round(cov_ref, 4),
         "coverage_target": round(cov_tgt, 4),
-        "speed_ratio": float(visual_res.get("speed_ratio", 1.0)),
+        "speed_ratio": speed_ratio,
         "lag_seconds": round(lag_sec, 2),
         "matched_segments": segments,
         "text_meaningful": text_ok,

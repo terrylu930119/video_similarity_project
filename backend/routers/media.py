@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile
 
 from backend.deps import db, media_service
 from backend.schemas import ImportLocalReq, ImportUrlsReq
@@ -20,9 +20,10 @@ def list_media(
     source_type: Optional[str] = None,
     q: Optional[str] = None,
     sort_by: str = "updated_at",
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
 ):
-    return {"items": db.list_media(source_type=source_type, q=q, sort_by=sort_by, limit=limit)}
+    return {"items": db.list_media(source_type=source_type, q=q, sort_by=sort_by, limit=limit, offset=offset)}
 
 
 @router.post("/upload")

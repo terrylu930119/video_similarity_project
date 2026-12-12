@@ -1,5 +1,5 @@
 """
-Content-addressed persistent feature cache (.npz) for V2 pipeline.
+Content-addressed persistent feature cache (.npz).
 """
 
 from __future__ import annotations
@@ -12,30 +12,50 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 from filelock import FileLock
+from zipfile import BadZipFile
+from functools import lru_cache
 
 
-PIPELINE_VERSION = "v4.1"
-APP_VERSION = "4.1.0"
+PIPELINE_VERSION = "v4.2"
+APP_VERSION = "4.2.0"
 
 
 def file_sha256_fast(path: str, chunk_bytes: int = 1 << 20) -> str:
-    """Fast content fingerprint using file size + head + middle + tail SHA-256."""
-    p = Path(path)
-    size = p.stat().st_size
+    """Full content digest. Sampling missed edits and even tails of 1–2 MiB files."""
     h = hashlib.sha256()
-    h.update(str(size).encode("utf-8"))
-    with p.open("rb") as f:
-        h.update(f.read(chunk_bytes))
-        if size > chunk_bytes * 2:
-            f.seek(size // 2)
-            h.update(f.read(chunk_bytes))
-            f.seek(max(0, size - chunk_bytes))
-            h.update(f.read(chunk_bytes))
-    return h.hexdigest()[:24]
+    with Path(path).open("rb") as f:
+        while chunk := f.read(chunk_bytes):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def legacy_local_id(path: Path) -> str:
+    """V4.1 lookup hint only. Never assume that matching samples imply equality."""
+    block = 1 << 20
+    size = path.stat().st_size
+    digest = hashlib.sha256(str(size).encode())
+    with path.open("rb") as stream:
+        stream_offsets = (0, size // 2, size - block) if size > 2 * block else (0,)
+        for offset in stream_offsets:
+            stream.seek(offset)
+            digest.update(stream.read(block))
+    return "local:" + digest.hexdigest()[:24]
+
+
+@lru_cache(maxsize=512)
+def _digest_for_revision(path: str, inode: int, size: int, modified_ns: int, changed_ns: int) -> str:
+    return file_sha256_fast(path)
+
+
+def feature_digest(path: str) -> str:
+    """Reuse a full digest within this process while the same file revision is present."""
+    p = Path(path).resolve()
+    stat = p.stat()
+    return _digest_for_revision(str(p), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 class FeatureCache:
-    """Manages compressed .npz feature bundles keyed by media hash + config."""
+    """Manages atomic .npz feature bundles keyed by media hash + config."""
 
     def __init__(self, cache_dir: Path) -> None:
         self.cache_dir = Path(cache_dir)
@@ -54,29 +74,25 @@ class FeatureCache:
 
     def load(self, key: str) -> Optional[Dict[str, Any]]:
         p = self._path_for(key)
-        if not p.exists():
+        try:
+            stamp = p.stat().st_mtime_ns
+        except FileNotFoundError:
             return None
         try:
             with np.load(p, allow_pickle=False) as data:
                 meta = json.loads(str(data["meta_json"]))
-                out: Dict[str, Any] = {
-                    "meta": meta,
-                    "visual_embs": data["visual_embs"],
-                    "visual_ts": data["visual_ts"],
-                    "video_desc": data["video_desc"],
-                    "patch_embs": data["patch_embs"] if "patch_embs" in data else np.empty((0, 16, 384), dtype=np.float16),
-                    "motion_grids": data["motion_grids"] if "motion_grids" in data else np.empty((0, 8, 8), dtype=np.float32),
-                    "frame_motion": data["frame_motion"] if "frame_motion" in data else np.empty((0,), dtype=np.float32),
-                    "fp": data["fp"],
-                    "fp_ts": data["fp_ts"],
-                    "chroma": data["chroma"] if "chroma" in data else np.empty((0, 12), dtype=np.float32),
-                    "chroma_ts": data["chroma_ts"] if "chroma_ts" in data else np.empty((0,), dtype=np.float32),
-                    "pann": data["pann"],
-                    "pann_ts": data["pann_ts"],
-                    "text_embs": data["text_embs"] if "text_embs" in data and data["text_embs"].size > 0 else None,
-                }
+                keys = ("rgb_grid", "visual_embs", "visual_ts", "video_desc", "fp", "fp_ts", "patch_embs",
+                        "motion_grids", "frame_motion", "chroma", "chroma_ts", "text_embs")
+                out = {key: data[key] for key in keys}
+                if not out["text_embs"].size:
+                    out["text_embs"] = None
+                out["meta"] = meta
             return out
-        except Exception:
+        except (ValueError, KeyError, OSError, EOFError, BadZipFile):
+            # A corrupt entry must not block all subsequent writes for this key.
+            with FileLock(str(p) + ".lock"):
+                if p.exists() and p.stat().st_mtime_ns == stamp:
+                    p.unlink(missing_ok=True)
             return None
 
     def save(self, key: str, feat: Dict[str, Any]) -> Path:
@@ -108,21 +124,26 @@ class FeatureCache:
                 frame_motion = np.empty((0,), dtype=np.float32)
             tmp = p.with_suffix(".tmp.npz")
             try:
-                np.savez_compressed(
+                # Deflate repeated/static frames, store high-entropy embeddings directly.
+                patches = patch_embs.reshape(len(patch_embs), -1) if len(patch_embs) else None
+                repetitive = patches is not None and len(patches) > 1 and (
+                    np.mean(patches[1:, ::64] == patches[:-1, ::64]) > 0.25
+                )
+                write = np.savez_compressed if repetitive else np.savez
+                write(
                     tmp,
                     meta_json=np.array(meta_json),
                     visual_embs=feat["visual_embs"],
                     visual_ts=feat["visual_ts"],
                     video_desc=feat["video_desc"],
                     patch_embs=patch_embs,
+                    rgb_grid=feat.get("rgb_grid", np.empty((0, 16, 16, 3), np.uint8)),
                     motion_grids=motion_grids,
                     frame_motion=frame_motion,
                     fp=feat["fp"],
                     fp_ts=feat["fp_ts"],
                     chroma=chroma,
                     chroma_ts=chroma_ts,
-                    pann=feat["pann"],
-                    pann_ts=feat["pann_ts"],
                     text_embs=text_embs,
                 )
                 os.replace(tmp, p)
@@ -131,52 +152,22 @@ class FeatureCache:
                 raise
         return p
 
-    def load_text_cache(self, key: str) -> Optional[Dict[str, Any]]:
-        p = self.cache_dir / f"{key}.txt.npz"
-        if not p.exists():
-            return None
-        try:
-            with np.load(p, allow_pickle=False) as data:
-                info = json.loads(str(data["info_json"]))
-                embs = data["text_embs"] if "text_embs" in data and data["text_embs"].size > 0 else None
-                return {"info": info, "text_embs": embs}
-        except Exception:
-            return None
-
-    def save_text_cache(self, key: str, info: Dict[str, Any], text_embs: Optional[np.ndarray]) -> Path:
-        p = self.cache_dir / f"{key}.txt.npz"
-        if p.exists():
-            return p
-        lock = FileLock(str(p) + ".lock")
-        with lock:
-            if p.exists():
-                return p
-            arr = text_embs if text_embs is not None else np.empty((0, 0), dtype=np.float32)
-            tmp = p.with_suffix(".txt.tmp.npz")
-            try:
-                np.savez_compressed(tmp, info_json=np.array(json.dumps(info, ensure_ascii=False)), text_embs=arr)
-                os.replace(tmp, p)
-            except Exception:
-                tmp.unlink(missing_ok=True)
-                raise
-        return p
-
     def total_size_mb(self) -> float:
-        total = sum(p.stat().st_size for p in self.cache_dir.glob("*.npz"))
+        total = 0
+        for p in self.cache_dir.glob("*.npz"):
+            try:
+                total += p.stat().st_size
+            except FileNotFoundError:
+                continue
         return round(total / (1024 ** 2), 2)
 
     def clear(self) -> int:
         count = 0
-        for p in self.cache_dir.glob("*.npz*"):
-            try:
-                p.unlink()
-                count += 1
-            except Exception:
-                pass
-        for p in self.cache_dir.glob("*.tmp.npz"):
-            try:
-                p.unlink()
-                count += 1
-            except Exception:
-                pass
+        for p in self.cache_dir.glob("*.npz"):
+            if p.name.endswith(".tmp.npz"):
+                continue
+            with FileLock(str(p) + ".lock"):
+                if p.exists():
+                    p.unlink()
+                    count += 1
         return count

@@ -1,5 +1,5 @@
 """
-Unified V2 Video Similarity Engine.
+Unified Video Similarity Engine.
 
 Coordinates in-memory decoding, GPU-batched visual/audio/text feature extraction,
 content-addressed caching, two-stage batch indexing, and calibrated multimodal fusion.
@@ -10,11 +10,13 @@ from __future__ import annotations
 from pathlib import Path
 import hashlib
 import threading
+import weakref
 from typing import Any, Callable, Dict, List, Optional
 
+import cv2
 import numpy as np
 from utils.logger import logger
-from core.cache import FeatureCache, file_sha256_fast
+from core.cache import FeatureCache, feature_digest
 from core.decode import JobCanceledError, decode_media
 from core.fusion import fuse_modalities
 from core.visual.v2_extractor import (
@@ -31,7 +33,6 @@ from core.audio.v2_extractor import (
     compare_audio_features,
     extract_band_fingerprint,
     extract_chroma_features,
-    extract_pann_windowed,
 )
 from core.text.v2_extractor import (
     compare_text_features,
@@ -44,7 +45,7 @@ ProgressFn = Optional[Callable[[str, int, str], None]]
 
 
 class VideoSimilarityEngine:
-    """Unified V4.0 Always-Full Multimodal Video Similarity Engine."""
+    """Unified Multimodal Video Similarity Engine."""
 
     def __init__(
         self,
@@ -58,7 +59,7 @@ class VideoSimilarityEngine:
         self.audio_mode = audio_mode
         self.whisper_model = whisper_model
         self._inflight_guard = threading.Lock()
-        self._inflight_locks: Dict[str, threading.Lock] = {}
+        self._inflight_locks = weakref.WeakValueDictionary()
 
     def _get_key_lock(self, cache_key: str) -> threading.Lock:
         with self._inflight_guard:
@@ -73,13 +74,14 @@ class VideoSimilarityEngine:
         sample_fps: Optional[float],
         subtitle_text: Optional[str] = None,
         subtitle_lang: Optional[str] = None,
+        whisper_model: Optional[str] = None,
     ) -> str:
         sub_tag = ""
         if subtitle_text or subtitle_lang:
             raw_sub = f"{subtitle_lang or ''}\n{subtitle_text or ''}"
             sh = hashlib.sha1(raw_sub.encode("utf-8", errors="ignore")).hexdigest()[:10]
             sub_tag = f":sub_{sh}"
-        return f"{self.visual_model}:{self.audio_mode}:{self.whisper_model}:multimodal:{sample_fps or 'auto'}{sub_tag}"
+        return f"{self.visual_model}:{self.audio_mode}:{whisper_model or self.whisper_model}:multimodal:{sample_fps or 'auto'}{sub_tag}"
 
     def extract_features(
         self,
@@ -91,21 +93,23 @@ class VideoSimilarityEngine:
         sample_fps: Optional[float] = None,
         progress_cb: ProgressFn = None,
         cancel_ev: Optional[threading.Event] = None,
+        whisper_model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Extract (or load from cache) all multimodal features (Visual + Audio + Text)."""
         if cancel_ev is not None and cancel_ev.is_set():
             raise JobCanceledError("任務已取消")
 
-        content_hash = file_sha256_fast(video_path)
-        file_hash = f"{media_id}:{content_hash}" if media_id else content_hash
+        content_hash = feature_digest(video_path)
+        file_hash = media_id or content_hash
         cache_key = self.cache.make_key(
-            file_hash, self._config_tag(sample_fps, subtitle_text=subtitle_text, subtitle_lang=subtitle_lang)
+            content_hash, self._config_tag(sample_fps, subtitle_text, subtitle_lang, whisper_model)
         )
         with self._get_key_lock(cache_key):
             if cancel_ev is not None and cancel_ev.is_set():
                 raise JobCanceledError("任務已取消")
             cached = self.cache.load(cache_key)
             if cached is not None:
+                cached["meta"].update(path=video_path, media_id=file_hash)
                 if progress_cb:
                     progress_cb("extract", 95, "命中特徵快取")
                 return cached
@@ -120,6 +124,10 @@ class VideoSimilarityEngine:
                 progress_cb("visual", 45, f"提取視覺特徵 ({len(media.frames)} 幀)")
             visual_embs, patch_embs = extract_visual_features(media.frames, model_key=self.visual_model)
             video_desc = compute_video_descriptor(visual_embs)
+            rgb_grid = np.stack([cv2.resize(frame, (16, 16), interpolation=cv2.INTER_AREA)
+                                 for frame in media.frames])
+            # Release full sampled frames before allocating spectrograms and running ASR.
+            del media.frames, media.audio_32k
 
             if cancel_ev is not None and cancel_ev.is_set():
                 raise JobCanceledError("任務已取消")
@@ -131,11 +139,6 @@ class VideoSimilarityEngine:
             try:
                 fp, fp_ts = extract_band_fingerprint(media.audio_16k)
                 chroma, chroma_ts = extract_chroma_features(media.audio_16k)
-                if self.audio_mode in ("pann", "hybrid"):
-                    pann, pann_ts = extract_pann_windowed(media.audio_32k)
-                else:
-                    pann = np.empty((0, 2048), dtype=np.float32)
-                    pann_ts = np.empty((0,), dtype=np.float32)
             except JobCanceledError:
                 raise
             except Exception as ae:
@@ -143,13 +146,10 @@ class VideoSimilarityEngine:
                 audio_state = "error"
                 audio_status = f"音訊分析失敗: {str(ae)[:120]}"
                 has_audio = False
-                fp = np.empty((0, 24), dtype=np.float32)
+                fp = np.empty((0, 32), dtype=np.float32)
                 fp_ts = np.empty((0,), dtype=np.float32)
                 chroma = np.empty((0, 12), dtype=np.float32)
                 chroma_ts = np.empty((0,), dtype=np.float32)
-                pann = np.empty((0, 2048), dtype=np.float32)
-                pann_ts = np.empty((0,), dtype=np.float32)
-
             if cancel_ev is not None and cancel_ev.is_set():
                 raise JobCanceledError("任務已取消")
             if progress_cb:
@@ -158,7 +158,7 @@ class VideoSimilarityEngine:
             try:
                 text_info = transcribe_in_memory(
                     media.audio_16k,
-                    whisper_model=self.whisper_model,
+                    whisper_model=whisper_model or self.whisper_model,
                     subtitle_text=subtitle_text,
                     subtitle_lang=subtitle_lang,
                 )
@@ -194,7 +194,7 @@ class VideoSimilarityEngine:
                     "width": media.info.width,
                     "height": media.info.height,
                     "fps": media.info.fps,
-                    "num_frames": len(media.frames),
+                    "num_frames": len(visual_embs),
                     "has_audio": has_audio,
                     "audio_state": audio_state,
                     "audio_status": audio_status,
@@ -211,16 +211,17 @@ class VideoSimilarityEngine:
                 "video_desc": video_desc,
                 "patch_embs": patch_embs,
                 "motion_grids": media.motion_grids,
+                "rgb_grid": rgb_grid,
                 "frame_motion": media.frame_motion,
                 "fp": fp,
                 "fp_ts": fp_ts,
                 "chroma": chroma,
                 "chroma_ts": chroma_ts,
-                "pann": pann,
-                "pann_ts": pann_ts,
                 "text_embs": text_embs,
             }
-            self.cache.save(cache_key, feat)
+            # Never freeze a transient model failure into a permanent partial result.
+            if audio_state != "error" and feat["meta"]["text_state"] != "error":
+                self.cache.save(cache_key, feat)
             if progress_cb:
                 progress_cb("extract", 95, "特徵提取完成")
             return feat
@@ -238,6 +239,7 @@ class VideoSimilarityEngine:
         geometry_mode: Optional[str] = None,
         text_v41_matching: bool = True,
         audio_pitch_shift: bool = True,
+        match_threshold: float = 60.0,
     ) -> Dict[str, Any]:
         """Compare two pre-extracted feature dictionaries across all modalities."""
         c_mode = chamfer_mode or (("sym" if chamfer_symmetric else "asym") if use_chamfer_rerank else "off")
@@ -262,6 +264,7 @@ class VideoSimilarityEngine:
             patch_ref=p1, patch_tgt=p2,
             motion_ref=mg1, motion_tgt=mg2,
             frame_motion_ref=fm1, frame_motion_tgt=fm2,
+            rgb_ref=feat1.get("rgb_grid"), rgb_tgt=feat2.get("rgb_grid"),
         )
 
         # Gated spatial Chamfer reranking for crop / PiP / FIVR remakes
@@ -289,6 +292,7 @@ class VideoSimilarityEngine:
                     patch_ref=p1, patch_tgt=p2,
                     motion_ref=mg1, motion_tgt=mg2,
                     frame_motion_ref=fm1, frame_motion_tgt=fm2,
+                    rgb_ref=feat1.get("rgb_grid"), rgb_tgt=feat2.get("rgb_grid"),
                 )
                 if cham_res["visual_score"] > visual_res["visual_score"] and not cham_res.get("verification_flags"):
                     cham_res["verification_flags"] = ["chamfer_reranked"]
@@ -344,29 +348,24 @@ class VideoSimilarityEngine:
                 audio_res["audio_status"] = meta_side.get("audio_status") or "音訊分析失敗"
                 break
 
-        t1 = {
-            "transcript": feat1["meta"].get("transcript", ""),
-            "segments": feat1["meta"].get("text_segments", []),
-            "lang": feat1["meta"].get("lang"),
-            "source": feat1["meta"].get("text_source", ""),
-            "state": feat1["meta"].get("text_state", ""),
-            "meaningful": feat1["meta"].get("text_meaningful", False),
-            "status": feat1["meta"].get("text_status", ""),
-            "embs": feat1.get("text_embs"),
-        }
-        t2 = {
-            "transcript": feat2["meta"].get("transcript", ""),
-            "segments": feat2["meta"].get("text_segments", []),
-            "lang": feat2["meta"].get("lang"),
-            "source": feat2["meta"].get("text_source", ""),
-            "state": feat2["meta"].get("text_state", ""),
-            "meaningful": feat2["meta"].get("text_meaningful", False),
-            "status": feat2["meta"].get("text_status", ""),
-            "embs": feat2.get("text_embs"),
-        }
+        def text_input(feat):
+            meta = feat["meta"]
+            return {
+                "transcript": meta.get("transcript", ""),
+                "segments": meta.get("text_segments", []),
+                "lang": meta.get("lang"),
+                "source": meta.get("text_source", ""),
+                "state": meta.get("text_state", ""),
+                "meaningful": meta.get("text_meaningful", False),
+                "status": meta.get("text_status", ""),
+                "embs": feat.get("text_embs"),
+            }
+
+        t1, t2 = text_input(feat1), text_input(feat2)
         text_res = compare_text_features(t1, t2, text_v41_matching=text_v41_matching)
 
-        fused = fuse_modalities(visual_res, audio_res, text_res, weights=weights, text_v41_matching=text_v41_matching)
+        fused = fuse_modalities(visual_res, audio_res, text_res, weights=weights, text_v41_matching=text_v41_matching,
+                                match_threshold=match_threshold / 100.0)
         if geom_stats is not None:
             fused["geometry_stats"] = geom_stats
         fused["ref_transcript"] = feat1["meta"].get("transcript", "")
@@ -392,21 +391,14 @@ class VideoSimilarityEngine:
         weights: Optional[Dict[str, float]] = None,
         prefilter_top_k: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """Compare 1 reference against N targets (with optional descriptor pre-filtering for large N)."""
-        if not target_feats:
-            return []
-        indices = list(range(len(target_feats)))
-        if prefilter_top_k and len(target_feats) > prefilter_top_k:
-            ref_d = ref_feat["video_desc"]
-            mat = np.stack([t["video_desc"] for t in target_feats], axis=0)
-            coarse = mat @ ref_d
-            indices = list(np.argsort(coarse)[::-1][:prefilter_top_k])
-
+        """Rank only after full multimodal comparison, including audio/text-only matches."""
         results: List[Dict[str, Any]] = []
-        for idx in indices:
-            res = self.compare_features(ref_feat, target_feats[idx], mode=mode, weights=weights)
+        for idx, target in enumerate(target_feats):
+            res = self.compare_features(ref_feat, target, mode=mode, weights=weights)
             res["target_index"] = idx
             results.append(res)
+        if prefilter_top_k and prefilter_top_k > 0:
+            return sorted(results, key=lambda r: r["overall_score"], reverse=True)[:prefilter_top_k]
         return results
 
     def compare_all_pairs(
@@ -414,24 +406,12 @@ class VideoSimilarityEngine:
         feats: List[Dict[str, Any]],
         mode: str = "full",
         weights: Optional[Dict[str, float]] = None,
-        coarse_threshold: float = 0.35,
     ) -> List[Dict[str, Any]]:
-        """
-        Compare all N*(N-1)/2 pairs. Uses fast coarse descriptor matrix multiplication
-        to skip obvious non-matches when N > 40.
-        """
+        """Never discard audio-only or text-only matches based on visual similarity."""
         n = len(feats)
-        if n < 2:
-            return []
-        descs = np.stack([f["video_desc"] for f in feats], axis=0)
-        coarse_mat = descs @ descs.T
-        use_prefilter = n > 40
-
         results: List[Dict[str, Any]] = []
         for i in range(n):
             for j in range(i + 1, n):
-                if use_prefilter and float(coarse_mat[i, j]) < coarse_threshold:
-                    continue
                 res = self.compare_features(feats[i], feats[j], mode=mode, weights=weights)
                 res["ref_index"] = i
                 res["target_index"] = j

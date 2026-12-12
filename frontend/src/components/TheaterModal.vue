@@ -2,11 +2,12 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { X } from 'lucide-vue-next'
 import DualVideoStudio from '@/components/DualVideoStudio.vue'
-import type { ComparisonResult, StudioTimes } from '@/types/api'
+import type { ComparisonResult, MatchedSegment, StudioTimes } from '@/types/api'
 import { matchTypeClass, matchTypeLabel, reviewStatusClass, reviewStatusLabel } from '@/utils/format'
 
 const props = defineProps<{
   result: ComparisonResult
+  segments: MatchedSegment[]
   startAt: StudioTimes | null
 }>()
 
@@ -59,7 +60,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             </div>
           </header>
           <div class="th-body">
-            <DualVideoStudio ref="studio" :result="result" variant="theater" :start-at="startAt" :hotkeys="true" />
+            <DualVideoStudio ref="studio" :result="result" :segments="segments" variant="theater" :start-at="startAt" :hotkeys="true" />
           </div>
         </div>
       </div>

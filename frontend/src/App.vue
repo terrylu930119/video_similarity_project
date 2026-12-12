@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import {
   Activity,
   Film,
+  AudioLines,
   FolderKanban,
   History,
   Moon,
@@ -24,9 +25,9 @@ const ws = useWorkspace()
 const { telemetry } = useTelemetry()
 const { themeMode, cycleTheme } = useTheme()
 
-const collapsed = ref(false)
+const collapsed = ref<boolean | null>(null)
 const isRailCollapsed = computed(
-  () => collapsed.value || (ws.activeTab.value === 'workspace' && !!ws.selectedResult.value)
+  () => collapsed.value ?? (ws.activeTab.value === 'workspace' && !!ws.selectedResult.value)
 )
 </script>
 
@@ -35,10 +36,10 @@ const isRailCollapsed = computed(
     <aside class="nav-rail" :class="{ collapsed: isRailCollapsed }">
       <div class="rail-header">
         <div v-if="!isRailCollapsed" class="brand">
-          <div class="brand-dot" />
+          <AudioLines :size="22" class="brand-mark" />
           <span>Similarity Studio</span>
         </div>
-        <button class="btn btn-ghost btn-sm" title="收合側欄" @click="collapsed = !collapsed">
+        <button class="btn btn-ghost btn-sm" :title="isRailCollapsed ? '展開側欄' : '收合側欄'" @click="collapsed = !isRailCollapsed">
           <PanelLeftOpen v-if="isRailCollapsed" :size="15" />
           <PanelLeftClose v-else :size="15" />
         </button>
@@ -48,6 +49,7 @@ const isRailCollapsed = computed(
         <button
           class="nav-item"
           :class="{ active: ws.activeTab.value === 'workspace' }"
+          title="比對工作台" aria-label="比對工作台"
           @click="ws.activeTab.value = 'workspace'"
         >
           <FolderKanban :size="16" />
@@ -57,6 +59,7 @@ const isRailCollapsed = computed(
         <button
           class="nav-item"
           :class="{ active: ws.activeTab.value === 'library' }"
+          title="媒體庫" aria-label="媒體庫"
           @click="ws.activeTab.value = 'library'"
         >
           <Film :size="16" />
@@ -65,6 +68,7 @@ const isRailCollapsed = computed(
         <button
           class="nav-item"
           :class="{ active: ws.activeTab.value === 'history' }"
+          title="任務紀錄" aria-label="任務紀錄"
           @click="ws.activeTab.value = 'history'"
         >
           <History :size="16" />
@@ -73,6 +77,7 @@ const isRailCollapsed = computed(
         <button
           class="nav-item"
           :class="{ active: ws.activeTab.value === 'settings' }"
+          title="來源與設定" aria-label="來源與設定"
           @click="ws.activeTab.value = 'settings'"
         >
           <Settings :size="16" />
@@ -138,7 +143,7 @@ const isRailCollapsed = computed(
 }
 
 .rail-header {
-  height: 36px;
+  height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -154,12 +159,7 @@ const isRailCollapsed = computed(
   letter-spacing: -0.01em;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--accent);
-}
+.brand-mark { color: var(--track-ref); }
 
 .rail-nav {
   flex: 1;
@@ -169,7 +169,7 @@ const isRailCollapsed = computed(
 }
 
 .nav-item {
-  height: 34px;
+  height: 42px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   display: flex;
@@ -240,5 +240,16 @@ const isRailCollapsed = computed(
   min-width: 0;
   height: 100%;
   overflow: hidden;
+}
+@media(max-width: 820px) {
+  .app-shell { flex-direction: column; }
+  .app-shell .nav-rail { transition:none; min-width:100%; flex-direction: row; width: 100%; height: auto; padding: 4px; gap: 0; border-bottom: 1px solid var(--border-strong); }
+  .rail-header, .rail-footer { display:none; }
+  .rail-nav { flex-direction: row; }
+  .nav-item { flex:1; justify-content:center; padding: 4px; gap: 4px; }
+  .main-canvas { min-height:0; width:100%; }
+}
+@media(max-width: 440px) {
+  .nav-item { flex-direction:column; font-size:11px; height:48px; white-space:nowrap; }
 }
 </style>

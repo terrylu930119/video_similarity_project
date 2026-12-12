@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from core.cache import file_sha256_fast
 from core.decode import probe_video
@@ -72,7 +72,9 @@ class LocalFileAdapter(SourceAdapter):
         if progress_cb:
             progress_cb("download", 10, "讀取本機影片")
         meta = self.probe(source)
+        sub, lang = find_sidecar(Path(meta.source_uri))
         return AcquiredMedia(
+            subtitle_text=sub, subtitle_lang=lang,
             metadata=meta,
             file_path=meta.source_uri,
             from_cache=True,
@@ -95,3 +97,18 @@ def scan_local_directory(dir_path: str, recursive: bool = False) -> List[Path]:
         raise UnavailableError(f"找不到資料夾: {dir_path}")
     it = root.rglob("*") if recursive else root.iterdir()
     return sorted(p for p in it if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
+
+
+def find_sidecar(video_path: Path) -> tuple[Optional[str], Optional[str]]:
+    """Discover local .vtt/.srt sidecar subtitles matching <stem>.<ext> or <stem>.<lang>.<ext>."""
+    parent, stem = video_path.parent, video_path.stem
+    for ext in ("vtt", "srt"):
+        exact = parent / f"{stem}.{ext}"
+        if exact.exists() and exact.stat().st_size > 10:
+            return exact.read_text(encoding="utf-8", errors="ignore"), None
+        for cand in sorted((p for p in parent.glob(f"*.{ext}") if p.name.startswith(stem + "."))):
+            if cand.stat().st_size > 10:
+                parts = cand.stem.split(".")
+                lang = parts[-1] if len(parts) >= 2 else None
+                return cand.read_text(encoding="utf-8", errors="ignore"), lang
+    return None, None

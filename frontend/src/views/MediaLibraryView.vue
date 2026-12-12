@@ -20,23 +20,42 @@ const dragging = ref(false)
 const previewItem = ref<MediaItem | null>(null)
 const uploadEl = ref<HTMLInputElement | null>(null)
 
-async function loadMedia() {
+let request = 0
+const selected = ref<MediaItem[]>([])
+function compareSelected() {
+  ws.openBuilder('new')
+  ws.jobMode.value = 'all_pairs'
+  selected.value.forEach(ws.addTargetMedia)
+}
+
+const more = ref(false)
+async function loadMedia(append = false) {
+  const id = ++request
   loading.value = true
   try {
-    items.value = await api.listMedia({
+    const page = await api.listMedia({
       source_type: sourceFilter.value,
+      offset: append ? items.value.length : 0,
       q: searchQ.value.trim() || undefined,
       sort_by: sortBy.value,
     })
+    if (id === request) {
+      more.value = page.length === 200
+      items.value = append ? [...items.value, ...page] : page
+    }
   } catch (e: any) {
+    if (id !== request) return
     errorMsg.value = e?.response?.data?.detail || '載入媒體庫失敗'
   } finally {
-    loading.value = false
+    if (id === request) loading.value = false
   }
 }
 
-watch([sourceFilter, sortBy, searchQ], () => loadMedia())
-onMounted(loadMedia)
+watch([sourceFilter, sortBy, searchQ], (_, __, cleanup) => {
+  const timer = window.setTimeout(() => loadMedia(), 200)
+  cleanup(() => window.clearTimeout(timer))
+})
+onMounted(() => loadMedia())
 
 async function importLocal() {
   const v = pathInput.value.trim()
@@ -102,17 +121,33 @@ function onDropFiles(e: DragEvent) {
 }
 
 async function removeItem(id: string) {
-  await api.deleteMedia(id)
+  if (!window.confirm('要從媒體庫移除嗎？原始檔會保留，過去的比對紀錄將無法播放這支影片。')) return
+  try {
+    await api.deleteMedia(id)
+  } catch {
+    errorMsg.value = '移除失敗，請稍後再試。'
+    return
+  }
+  selected.value = selected.value.filter(m => m.id !== id)
+  if (ws.refMedia.value?.id === id) ws.refMedia.value = null
+  ws.removeTargetMedia(id)
   if (previewItem.value?.id === id) previewItem.value = null
   await loadMedia()
 }
 
 function setAsRef(m: MediaItem) {
+  ws.jobMode.value = 'one_to_many'
+  ws.builderOpen.value = true
   ws.setRefMedia(m)
   ws.activeTab.value = 'workspace'
 }
 
 function addAsTarget(m: MediaItem) {
+  ws.builderOpen.value = true
+  if (ws.refMedia.value?.id === m.id) {
+    statusMsg.value = '此影片已是參考影片'
+    return
+  }
   ws.addTargetMedia(m)
   statusMsg.value = `已加入目標：${m.title}`
 }
@@ -134,7 +169,7 @@ function addAsTarget(m: MediaItem) {
       <div class="header-actions">
         <input ref="uploadEl" type="file" accept="video/*" multiple hidden @change="(e) => handleUpload((e.target as HTMLInputElement).files)" />
         <button class="btn" @click="uploadEl?.click()"><Upload :size="13" /> 上傳影片</button>
-        <button class="btn btn-ghost" @click="loadMedia"><RefreshCw :size="13" /> 重新整理</button>
+        <button class="btn btn-ghost" @click="loadMedia()"><RefreshCw :size="13" /> 重新整理</button>
       </div>
     </header>
 
@@ -165,12 +200,17 @@ function addAsTarget(m: MediaItem) {
           <option value="title">依名稱排序</option>
           <option value="duration">依片長排序</option>
         </select>
-        <button v-for="t in ['all', 'local', 'youtube', 'bilibili']" :key="t" class="btn btn-sm" :class="{ 'btn-primary': sourceFilter === t }" @click="sourceFilter = t">
+        <button v-for="t in ['all', 'local', 'youtube', 'bilibili','generic']" :key="t" class="btn btn-sm" :class="{ 'btn-primary': sourceFilter === t }" @click="sourceFilter = t">
           {{ t === 'all' ? '全部' : sourceTypeLabel(t) }}
         </button>
       </div>
     </div>
 
+    <div v-if="selected.length" class="batch-tools">
+      已選 {{ selected.length }} 支
+      <button class="btn btn-sm" @click="selected = []">取消選取</button>
+      <button class="btn btn-primary" :disabled="selected.length < 2" @click="compareSelected">批次比對</button>
+    </div>
     <div class="media-grid">
       <div v-if="loading && !items.length" class="empty-msg">載入媒體庫中...</div>
       <div v-else-if="!items.length" class="empty-msg">媒體庫尚無影片，請拖曳影片至此或從上方匯入本機資料夾／網址。</div>
@@ -184,9 +224,10 @@ function addAsTarget(m: MediaItem) {
           <button v-if="m.file_path" class="preview-play" title="預覽影片" @click.stop="previewItem = m"><Play :size="14" /></button>
         </div>
         <div class="card-body">
-          <div class="card-title" :title="m.title">{{ m.title }}</div>
+          <label class="media-check"><input type="checkbox" v-model="selected" :value="m" :aria-label="'選取 ' + m.title" />
+            <span class="card-title" :title="m.title">{{ m.title }}</span></label>
           <div class="card-meta mono">
-            {{ m.width ? `${m.width}×${m.height}` : m.status }}
+            {{ m.width ? `${m.width}×${m.height}` : '待下載' }}
           </div>
           <div class="card-actions">
             <button class="btn btn-sm" @click="setAsRef(m)">設為參考</button>
@@ -197,6 +238,7 @@ function addAsTarget(m: MediaItem) {
       </div>
     </div>
 
+    <button v-if="more" :disabled="loading" class="btn" @click="loadMedia(true)">載入更多影片</button>
     <div v-if="previewItem" class="preview-backdrop" @click.self="previewItem = null">
       <div class="preview-modal">
         <div class="preview-head">
@@ -470,5 +512,15 @@ function addAsTarget(m: MediaItem) {
 
 .card-actions > button:last-child {
   margin-left: auto;
+}
+.batch-tools, .media-check { display:flex; align-items:center; gap:8px; }
+.media-check { cursor:pointer; }
+.media-check input { accent-color: var(--accent); width:16px; height:16px; flex:none; }
+.media-card:has(:checked) { border-color: var(--track-ref); }
+@media(max-width: 980px) {
+  .view-header, .toolbar, .tab-pills, .header-actions { flex-wrap:wrap; gap:6px; }
+  .import-bar { grid-template-columns:1fr; flex-direction:column; }
+  .view-page { overflow-y:auto; }
+  .media-grid { min-height:260px; }
 }
 </style>

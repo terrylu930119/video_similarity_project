@@ -1,5 +1,5 @@
 """
-Reproducible benchmark runner for Legacy vs V2 video similarity engines.
+Reproducible benchmark runner for the unified multimodal engine.
 
 Measures:
 - Accuracy, Precision, Recall, F1, ROC-AUC, FPR, FNR across 10 scenarios
@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,7 +160,7 @@ def _compute_metrics(y_true: List[int], y_score: List[float], threshold: float) 
 
 
 def _temporal_iou(gt_start: Optional[float], gt_end: Optional[float], segments: List[Dict[str, Any]]) -> Optional[float]:
-    if gt_start is None or gt_end is None or not segments:
+    if gt_start is None or gt_end is None:
         return None
     best_iou = 0.0
     for seg in segments:
@@ -173,122 +172,28 @@ def _temporal_iou(gt_start: Optional[float], gt_end: Optional[float], segments: 
     return round(best_iou, 4)
 
 
-def run_legacy_benchmark(manifest: Dict[str, Any], run_batch: bool = False) -> Dict[str, Any]:
-    from core.audio import extract_audio
-    from core.similarity import calculate_overall_similarity
-    from core.text import transcribe_audio
-    from utils.video_utils import extract_frames, get_video_info
-
-    tmp_root = Path(tempfile.mkdtemp(prefix="bench_legacy_"))
-    frames_root = tmp_root / "frames"
-    frames_root.mkdir(parents=True, exist_ok=True)
-    # Point audio cache to a clean temp dir? Legacy uses cwd/feature_cache
-    legacy_cache_dir = ROOT_DIR / "feature_cache"
-
-    processed: Dict[str, Dict[str, Any]] = {}
-    extract_times: List[float] = []
-
-    def prep_video(vpath: str) -> Dict[str, Any]:
-        if vpath in processed:
-            return processed[vpath]
-        t0 = time.perf_counter()
-        # Copy into tmp_root so legacy extract_audio puts wav in tmp_root/audio without polluting corpus
-        vp = Path(vpath)
-        local_vp = tmp_root / f"{vp.stem}_{abs(hash(vpath)) % 100000}{vp.suffix}"
-        if not local_vp.exists():
-            shutil.copy2(vp, local_vp)
-        total_frames, _, _, fps = get_video_info(str(local_vp))
-        duration = total_frames / max(1.0, fps)
-        interval = 0.5 if duration <= 120 else 1.0
-        audio_path = extract_audio(str(local_vp))
-        transcript, lang = transcribe_audio(audio_path, str(local_vp), str(tmp_root))
-        fdir = frames_root / local_vp.stem
-        fdir.mkdir(parents=True, exist_ok=True)
-        frames = extract_frames(str(local_vp), str(fdir), interval)
-        dt = time.perf_counter() - t0
-        extract_times.append(dt)
-        data = {
-            "video_path": str(local_vp),
-            "audio_path": audio_path,
-            "transcript": transcript,
-            "frames": frames,
-            "duration": duration,
-            "lang": lang,
-        }
-        processed[vpath] = data
-        return data
-
-    mon = ResourceMonitor()
-    mon.start()
-    t_total_start = time.perf_counter()
-
-    pair_results: List[Dict[str, Any]] = []
-    compare_times: List[float] = []
-    for p in manifest["pairs"]:
-        d_ref = prep_video(p["ref"])
-        d_tgt = prep_video(p["target"])
-        t_c0 = time.perf_counter()
-        res = calculate_overall_similarity(
-            d_ref["audio_path"], d_tgt["audio_path"],
-            d_ref["frames"], d_tgt["frames"],
-            d_ref["transcript"], d_tgt["transcript"],
-            max(d_ref["duration"], d_tgt["duration"]),
-        )
-        c_dt = time.perf_counter() - t_c0
-        compare_times.append(c_dt)
-        pair_results.append({
-            "scenario": p["scenario"],
-            "ref": Path(p["ref"]).name,
-            "target": Path(p["target"]).name,
-            "expected_match": p["expected_match"],
-            "overall": round(float(res.get("overall_similarity", 0.0)), 4),
-            "visual": round(float(res.get("image_similarity", 0.0)), 4),
-            "audio": round(float(res.get("audio_similarity", 0.0)), 4),
-            "text": round(float(res.get("text_similarity", 0.0)), 4),
-            "text_meaningful": res.get("text_meaningful"),
-            "compare_sec": round(c_dt, 3),
-            "notes": p.get("notes", ""),
-        })
-
-    batch_stats: Dict[str, Any] = {}
-    if run_batch:
-        t_b0 = time.perf_counter()
-        b_list = manifest["batch_corpus"]
-        ref_d = prep_video(b_list[0])
-        for tgt in b_list[1:]:
-            tgt_d = prep_video(tgt)
-            calculate_overall_similarity(
-                ref_d["audio_path"], tgt_d["audio_path"],
-                ref_d["frames"], tgt_d["frames"],
-                ref_d["transcript"], tgt_d["transcript"],
-                max(ref_d["duration"], tgt_d["duration"]),
-            )
-        batch_sec = time.perf_counter() - t_b0
-        batch_stats = {
-            "num_videos": len(b_list),
-            "one_vs_n_total_sec": round(batch_sec, 2),
-            "throughput_videos_per_min": round(len(b_list) / (batch_sec / 60.0), 2),
-        }
-
-    total_sec = time.perf_counter() - t_total_start
-    res_mon = mon.stop()
-    cache_mb = _dir_size_mb(legacy_cache_dir) + _dir_size_mb(tmp_root)
-    shutil.rmtree(tmp_root, ignore_errors=True)
-
-    return _summarize_report("legacy", pair_results, extract_times, compare_times, total_sec, res_mon, cache_mb, batch_stats)
-
-
-def run_v2_benchmark(
+def run_benchmark(
     manifest: Dict[str, Any],
-    pipeline_mode: str = "full",
+    pipeline_mode: str = "multimodal",
     visual_model: str = "dinov2_small",
-    audio_mode: str = "hybrid",
+    audio_mode: str = "fingerprint",
     whisper_model: str = "small",
     run_batch: bool = True,
 ) -> Dict[str, Any]:
-    from core.pipeline import VideoSimilarityEngine
+    with tempfile.TemporaryDirectory(prefix="multimodal_cache_") as folder:
+        mon = ResourceMonitor()
+        mon.start()
+        try:
+            return _measure(manifest, run_batch, pipeline_mode, visual_model, audio_mode,
+                            whisper_model, Path(folder), mon)
+        except BaseException:
+            mon.stop()
+            raise
 
-    tmp_cache = Path(tempfile.mkdtemp(prefix="bench_v2_cache_"))
+
+def _measure(manifest, run_batch, pipeline_mode, visual_model, audio_mode,
+             whisper_model, tmp_cache, mon):
+    from core.pipeline import VideoSimilarityEngine
     engine = VideoSimilarityEngine(
         cache_dir=tmp_cache,
         visual_model=visual_model,
@@ -296,8 +201,6 @@ def run_v2_benchmark(
         whisper_model=whisper_model,
     )
 
-    mon = ResourceMonitor()
-    mon.start()
     t_total_start = time.perf_counter()
 
     # Cold extraction + pairwise comparison
@@ -361,17 +264,16 @@ def run_v2_benchmark(
             "all_pairs_compare_sec": round(t_nn_end - t_1n_end, 3),
             "total_batch_sec": round(t_nn_end - t_b0, 3),
             "throughput_videos_per_min": round(len(b_list) / max(1e-6, (t_1n_end - t_b0) / 60.0), 2),
-            "one_vs_n_matches_found": sum(1 for r in one_vs_n if r["overall_score"] >= 55.0),
+            "one_vs_n_matches_found": sum(1 for r in one_vs_n if r["overall_score"] >= 60.0),
             "all_pairs_evaluated": len(all_pairs),
         }
 
     total_sec = time.perf_counter() - t_total_start
     res_mon = mon.stop()
     cache_mb = _dir_size_mb(tmp_cache)
-    shutil.rmtree(tmp_cache, ignore_errors=True)
 
     report = _summarize_report(
-        f"v2_{pipeline_mode}_{visual_model}_{audio_mode}_{whisper_model}",
+        f"{pipeline_mode}_{visual_model}_{audio_mode}_{whisper_model}",
         pair_results, extract_times, compare_times, total_sec, res_mon, cache_mb, batch_stats,
         warm_pair_sec=round(warm_total_sec / max(1, len(manifest["pairs"])), 4),
     )
@@ -391,7 +293,7 @@ def _summarize_report(
 ) -> Dict[str, Any]:
     y_true = [1 if r["expected_match"] else 0 for r in pair_results]
     y_score = [r["overall"] for r in pair_results]
-    metrics_55 = _compute_metrics(y_true, y_score, threshold=0.55)
+    metrics_60 = _compute_metrics(y_true, y_score, threshold=0.60)
 
     scenarios: Dict[str, Any] = {}
     for r in pair_results:
@@ -407,7 +309,7 @@ def _summarize_report(
         ious = [x["temporal_iou"] for x in items if x.get("temporal_iou") is not None]
         passed = sum(
             1 for x in items
-            if (x["overall"] >= 0.55) == x["expected_match"]
+            if (x["overall"] >= 0.60) == x["expected_match"]
         )
         scenario_summary[sc] = {
             "count": len(items),
@@ -424,7 +326,7 @@ def _summarize_report(
 
     return {
         "engine": engine_name,
-        "metrics_at_0_55": metrics_55,
+        "metrics_at_0_60": metrics_60,
         "timing": {
             "total_sec": round(total_sec, 2),
             "mean_extract_sec_per_video": round(float(np.mean(extract_times)) if extract_times else 0.0, 3),
@@ -443,12 +345,7 @@ def _summarize_report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Video Similarity Benchmark Runner")
-    parser.add_argument("--engine", choices=["legacy", "v2"], required=True)
-    parser.add_argument("--out", required=True, help="Output JSON path")
-    parser.add_argument("--mode", choices=["fast", "full"], default="full")
-    parser.add_argument("--visual-model", default="dinov2_small")
-    parser.add_argument("--audio-mode", default="hybrid")
-    parser.add_argument("--whisper-model", default="small")
+    parser.add_argument("--out", default="benchmarks/results/report.json", help="Output JSON path")
     parser.add_argument("--batch", action="store_true", help="Run 30-video batch scale test")
     args = parser.parse_args()
 
@@ -456,23 +353,13 @@ def main() -> None:
         raise FileNotFoundError(f"Manifest not found: {MANIFEST_PATH}. Run benchmarks/dataset_builder.py first.")
 
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    if args.engine == "legacy":
-        report = run_legacy_benchmark(manifest, run_batch=args.batch)
-    else:
-        report = run_v2_benchmark(
-            manifest,
-            pipeline_mode=args.mode,
-            visual_model=args.visual_model,
-            audio_mode=args.audio_mode,
-            whisper_model=args.whisper_model,
-            run_batch=args.batch,
-        )
+    report = run_benchmark(manifest, run_batch=args.batch)
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    m = report["metrics_at_0_55"]
+    m = report["metrics_at_0_60"]
     print(f"\n=== Benchmark: {report['engine']} ===")
     print(f"Acc={m['accuracy']:.3f} Prec={m['precision']:.3f} Rec={m['recall']:.3f} F1={m['f1']:.3f} AUC={m['roc_auc']:.3f} FPR={m['fpr']:.3f} FNR={m['fnr']:.3f}")
     print(f"OptF1={m['optimal_f1']:.3f} @ {m['optimal_threshold']}")

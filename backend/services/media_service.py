@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import os
 import shutil
+import threading
 import urllib.request
 import uuid
 from pathlib import Path
@@ -14,19 +16,22 @@ from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from backend.config import DOWNLOADS_DIR, THUMBNAILS_DIR, UPLOADS_DIR
 from backend.db import Database
-from core.cache import file_sha256_fast
-from core.decode import generate_thumbnail, probe_video
+from core.cache import file_sha256_fast, legacy_local_id
+from core.decode import JobCanceledError, generate_thumbnail, probe_video
 from core.sources.base import GeoBlockedError, UnavailableError
-from core.sources.local import scan_local_directory
+from core.sources.local import find_sidecar, scan_local_directory
 from core.sources.registry import SourceRegistry
 
 
 class MediaService:
     def __init__(self, db: Database, registry: Optional[SourceRegistry] = None) -> None:
         self.db = db
+        self._legacy_paths = db.legacy_local_paths()
+        self._source_locks = [threading.Lock() for _ in range(64)]
         self.registry = registry or SourceRegistry()
         UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
         THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
@@ -44,8 +49,27 @@ class MediaService:
         gen = generate_thumbnail(file_path, out)
         return str(gen) if gen else None
 
+    def _reuse_legacy(self, path: Path, digest: str) -> Optional[Path]:
+        if not self._legacy_paths:
+            return None
+        hint = legacy_local_id(path)
+        previous = self._legacy_paths.get(hint)
+        if not previous:
+            return None
+        candidate = Path(previous)
+        try:
+            if file_sha256_fast(previous) != digest:
+                return None
+        except OSError:
+            return None
+        if self.db.upgrade_local_id(hint, previous, digest):
+            self._legacy_paths.pop(hint, None)
+            return candidate
+        return None
+
     def register_local_file(self, path_str: str) -> Dict[str, Any]:
         meta = self.registry.probe(path_str)
+        self._reuse_legacy(Path(meta.source_uri), meta.extra["sha256"])
         mid = self._new_id()
         item = self.db.upsert_media({
             "id": mid,
@@ -73,7 +97,7 @@ class MediaService:
             targets.extend(str(p) for p in scan_local_directory(directory, recursive=recursive))
         imported: List[Dict[str, Any]] = []
         errors: List[Dict[str, str]] = []
-        for p in targets:
+        for p in dict.fromkeys(targets):
             try:
                 imported.append(self.register_local_file(p))
             except Exception as e:
@@ -81,23 +105,24 @@ class MediaService:
         return {"imported": imported, "errors": errors}
 
     async def save_upload(self, file: UploadFile) -> Dict[str, Any]:
-        ext = Path(file.filename or "video.mp4").suffix or ".mp4"
-        tmp_name = f"up_{uuid.uuid4().hex[:10]}{ext}"
-        dest = UPLOADS_DIR / tmp_name
+        return await run_in_threadpool(self._store_upload, file)
+
+    def _store_upload(self, file: UploadFile) -> Dict[str, Any]:
+        ext = Path(file.filename or "video.mp4").suffix.lower() or ".mp4"
+        dest = UPLOADS_DIR / f"up_{uuid.uuid4().hex}{ext}"
         try:
-            with dest.open("wb") as f:
-                while chunk := await file.read(1024 * 1024):
-                    f.write(chunk)
+            with dest.open("xb") as f:
+                shutil.copyfileobj(file.file, f, length=1024 * 1024)
             info = probe_video(str(dest))
             sha = file_sha256_fast(str(dest))
             final_dest = UPLOADS_DIR / f"{sha}{ext}"
-            if final_dest.exists():
-                dest.unlink(missing_ok=True)
-            else:
-                shutil.move(str(dest), str(final_dest))
-        except Exception:
+            previous = self._reuse_legacy(dest, sha)
+            if previous and previous.parent == UPLOADS_DIR:
+                final_dest = previous
+            elif not final_dest.exists():
+                os.replace(dest, final_dest)
+        finally:
             dest.unlink(missing_ok=True)
-            raise
         title = Path(file.filename or final_dest.name).stem
         mid = self._new_id()
         item = self.db.upsert_media({
@@ -123,7 +148,7 @@ class MediaService:
     def import_urls(self, urls: List[str], probe_metadata: bool = True) -> Dict[str, Any]:
         imported: List[Dict[str, Any]] = []
         errors: List[Dict[str, str]] = []
-        for raw in urls:
+        for raw in dict.fromkeys(urls):
             u = raw.strip()
             if not u:
                 continue
@@ -186,6 +211,43 @@ class MediaService:
         err = res["errors"][0]["error"] if res["errors"] else "無法匯入來源"
         raise ValueError(err)
 
+    def prepare_media(self, media, resolution, progress, cancel, registry):
+        """Serialize downloads for a source and recheck storage after waiting."""
+        lock = self._source_locks[hash(media["canonical_id"] or media["id"]) % len(self._source_locks)]
+        while not lock.acquire(timeout=0.2):
+            if cancel.is_set():
+                raise JobCanceledError("已取消")
+        try:
+            if cancel.is_set():
+                raise JobCanceledError("已取消")
+            media = self.db.get_media(media["id"])
+            if not media:
+                raise ValueError("找不到媒體資料")
+            path = media.get("file_path")
+            if path and Path(path).is_file():
+                sub, lang = find_sidecar(Path(path))
+                if media["source_type"] == "youtube":
+                    adapter = registry.resolve(media["source_uri"])
+                    sub, lang = adapter.subtitles_for_file(media["source_uri"], Path(path), sub, lang)
+                return path, sub, lang
+
+            progress("download", 5, f"取得來源影片 {media['title']}")
+            acquired = registry.acquire(media["source_uri"], DOWNLOADS_DIR, resolution=resolution,
+                                        progress_cb=progress, cancel_ev=cancel)
+            path = acquired.file_path
+            info = probe_video(path)
+            thumb = generate_thumbnail(path, THUMBNAILS_DIR / f"{media['id']}.jpg")
+            self.db.upsert_media({
+                **media, "title": acquired.metadata.title or media["title"],
+                "duration": info.duration or acquired.metadata.duration,
+                "width": info.width or acquired.metadata.width, "height": info.height or acquired.metadata.height,
+                "fps": info.fps, "file_path": path,
+                "thumbnail_path": str(thumb) if thumb else media.get("thumbnail_path"), "status": "ready",
+            })
+            return path, acquired.subtitle_text, acquired.subtitle_lang
+        finally:
+            lock.release()
+
     def get_thumbnail_response(self, media_id: str) -> FileResponse:
         m = self.db.get_media(media_id)
         if not m:
@@ -223,15 +285,22 @@ class MediaService:
 
         start, end = 0, file_size - 1
         status_code = 200
-        if range_header and range_header.startswith("bytes="):
-            spec = range_header.replace("bytes=", "").strip()
-            parts = spec.split("-")
-            if parts[0]:
-                start = int(parts[0])
-            if len(parts) > 1 and parts[1]:
-                end = min(int(parts[1]), file_size - 1)
-            if start > end or start >= file_size:
-                raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+        if range_header:
+            import re
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if match and any(match.groups()) and len(range_header) <= 64:
+                first, last = match.groups()
+                if first:
+                    start = int(first)
+                    if last:
+                        end = min(int(last), end)
+                else:
+                    start = max(0, file_size - int(last))
+            else:
+                start = file_size
+            if start > end:
+                raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable",
+                                    headers={"Content-Range": f"bytes */{file_size}"})
             status_code = 206
 
         length = end - start + 1

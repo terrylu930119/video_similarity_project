@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from numba import njit
 
 _HFLIP_4X4_IDX = np.array([3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12], dtype=np.int64)
 
@@ -52,6 +53,49 @@ def calibrate_cosine(raw_sim: float, low_floor: float = 0.45, high_ceil: float =
     return float(np.clip(normed ** 0.72, 0.0, 1.0))
 
 
+@njit(cache=True, nogil=True)
+def _alignment_tables(reward: np.ndarray, gap_penalty: float):
+    """Preserve float64 transition comparisons and float32 storage, including tie order."""
+    t1, t2 = reward.shape
+    # DP table (T1+1, T2+1)
+    H = np.zeros((t1 + 1, t2 + 1), dtype=np.float32)
+    # Backpointer codes: 0=stop, 1=(i-1,j-1), 2=(i-1,j), 3=(i,j-1), 4=(i-2,j-1), 5=(i-1,j-2)
+    B = np.zeros((t1 + 1, t2 + 1), dtype=np.int8)
+
+    for i in range(1, t1 + 1):
+        r_row = reward[i - 1]
+        for j in range(1, t2 + 1):
+            r = np.float64(r_row[j - 1])
+            best_v = 0.0
+            best_b = 0
+
+            v1 = np.float64(H[i - 1, j - 1]) + r
+            if v1 > best_v:
+                best_v, best_b = v1, 1
+
+            v2 = np.float64(H[i - 1, j]) - gap_penalty
+            if v2 > best_v:
+                best_v, best_b = v2, 2
+
+            v3 = np.float64(H[i, j - 1]) - gap_penalty
+            if v3 > best_v:
+                best_v, best_b = v3, 3
+
+            if i >= 2:
+                v4 = np.float64(H[i - 2, j - 1]) + r - 0.04
+                if v4 > best_v:
+                    best_v, best_b = v4, 4
+            if j >= 2:
+                v5 = np.float64(H[i - 1, j - 2]) + r - 0.04
+                if v5 > best_v:
+                    best_v, best_b = v5, 5
+
+            H[i, j] = best_v
+            B[i, j] = best_b
+
+    return H, B
+
+
 def align_similarity_matrix(
     sim_matrix: np.ndarray,
     ts_ref: np.ndarray,
@@ -69,6 +113,8 @@ def align_similarity_matrix(
     motion_tgt: Optional[np.ndarray] = None,
     frame_motion_ref: Optional[np.ndarray] = None,
     frame_motion_tgt: Optional[np.ndarray] = None,
+    rgb_ref: Optional[np.ndarray] = None,
+    rgb_tgt: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """
     Run local Smith-Waterman alignment on a (T1, T2) cosine similarity matrix.
@@ -94,52 +140,20 @@ def align_similarity_matrix(
     # Effective frame-level match reward
     reward = sim_matrix - sim_floor
 
-    # DP table (T1+1, T2+1)
-    H = np.zeros((t1 + 1, t2 + 1), dtype=np.float32)
-    # Backpointer codes: 0=stop, 1=(i-1,j-1), 2=(i-1,j), 3=(i,j-1), 4=(i-2,j-1), 5=(i-1,j-2)
-    B = np.zeros((t1 + 1, t2 + 1), dtype=np.int8)
-
-    for i in range(1, t1 + 1):
-        r_row = reward[i - 1]
-        for j in range(1, t2 + 1):
-            r = float(r_row[j - 1])
-            best_v = 0.0
-            best_b = 0
-
-            v1 = float(H[i - 1, j - 1]) + r
-            if v1 > best_v:
-                best_v, best_b = v1, 1
-
-            v2 = float(H[i - 1, j]) - gap_penalty
-            if v2 > best_v:
-                best_v, best_b = v2, 2
-
-            v3 = float(H[i, j - 1]) - gap_penalty
-            if v3 > best_v:
-                best_v, best_b = v3, 3
-
-            if i >= 2:
-                v4 = float(H[i - 2, j - 1]) + r - 0.04
-                if v4 > best_v:
-                    best_v, best_b = v4, 4
-            if j >= 2:
-                v5 = float(H[i - 1, j - 2]) + r - 0.04
-                if v5 > best_v:
-                    best_v, best_b = v5, 5
-
-            H[i, j] = best_v
-            B[i, j] = best_b
+    H, B = _alignment_tables(reward, gap_penalty)
 
     # Extract top non-overlapping local segments
     used_ref = np.zeros(t1, dtype=bool)
     used_tgt = np.zeros(t2, dtype=bool)
     segments: List[MatchedSegment] = []
-    seg_raw_sims: List[float] = []
 
     # Candidate peaks sorted descending
-    flat_order = np.argsort(H, axis=None)[::-1]
+    if H.max() <= 0.25:
+        flat_order = ()
+    else:
+        flat_order = np.argsort(H, axis=None)[::-1]
     for flat_idx in flat_order:
-        if len(segments) >= max_segments:
+        if len(segments) >= max_segments or used_ref.all() or used_tgt.all():
             break
         pi, pj = divmod(int(flat_idx), t2 + 1)
         if pi == 0 or pj == 0 or H[pi, pj] <= 0.25:
@@ -169,6 +183,8 @@ def align_similarity_matrix(
                 ci -= 1
                 cj -= 2
 
+        if not path:
+            continue
         path.reverse()
         r_indices = [p[0] for p in path]
         t_indices = [p[1] for p in path]
@@ -208,7 +224,6 @@ def align_similarity_matrix(
                 _t_indices=t_indices,
             )
         )
-        seg_raw_sims.append(mean_raw)
 
     verification_flags: List[str] = []
     if segments and (patch_ref is not None or motion_ref is not None):
@@ -218,6 +233,7 @@ def align_similarity_matrix(
             patch_ref=patch_ref, patch_tgt=patch_tgt,
             motion_ref=motion_ref, motion_tgt=motion_tgt,
             frame_motion_ref=frame_motion_ref, frame_motion_tgt=frame_motion_tgt,
+            rgb_ref=rgb_ref, rgb_tgt=rgb_tgt,
         )
 
     if not segments:
@@ -304,6 +320,8 @@ def _verify_segments(
     motion_tgt: Optional[np.ndarray] = None,
     frame_motion_ref: Optional[np.ndarray] = None,
     frame_motion_tgt: Optional[np.ndarray] = None,
+    rgb_ref: Optional[np.ndarray] = None,
+    rgb_tgt: Optional[np.ndarray] = None,
 ) -> Tuple[List[MatchedSegment], List[str]]:
     """Reject static-composition FPs and static-background different-foreground FPs."""
     kept: List[MatchedSegment] = []
@@ -361,8 +379,25 @@ def _verify_segments(
                 patch_p20 = norm_patch_p20
 
         # Check A1: Static scene false positive (similar_static_no_overlap vs true_static_duplicate)
+        if cc_r > 0.985 and cc_t > 0.985 and rgb_ref is not None and rgb_tgt is not None:
+            # Uniform backgrounds dominate semantic embeddings. Check the spatial
+            # variation that remains after removing the mean colour (including mirrors).
+            x = rgb_ref[ri_s].astype(np.float32)
+            y = rgb_tgt[tj_s].astype(np.float32)
+            if max(x.std(0).mean(), y.std(0).mean()) < 2.0:
+                x -= x.mean((1, 2), keepdims=True)
+                y -= y.mean((1, 2), keepdims=True)
+                rms = min(np.sqrt(np.mean((x - candidate)**2)) for candidate in (y, y[:, :, ::-1]))
+                scale = max(1.0, np.sqrt(np.mean(x*x)), np.sqrt(np.mean(y*y)))
+                if rms < 3 and scale > 6:
+                    kept.append(seg)
+                    continue
+                if rms > 0.65 * scale and patch_mean < 0.96:
+                    flags.append("static_layout_mismatch")
+                    continue
+
         if cc_r > 0.985 and cc_t > 0.985 and max(mot_r, mot_t) < 0.8:
-            if norm_patch_p20 < 0.85 or norm_patch_mean < 0.93:
+            if patch_p20 < 0.85 or patch_mean < 0.93:
                 flags.append("static_patch_reject")
                 continue
 
@@ -397,6 +432,16 @@ def compute_spatial_chamfer_matrix(
     if t1 == 0 or t2 == 0:
         return np.zeros((t1, t2), dtype=np.float32)
 
+    # Keep the same regional dot products and symmetric top-k reduction on either device.
+    if t1 * t2 >= 1024:
+        import torch
+        from utils.gpu_utils import gpu_manager
+        device = gpu_manager.get_device()
+        if device.type == "cuda":
+            try:
+                return _cuda_chamfer(patch1, patch2, top_k, symmetric, chunk_size, device)
+            except torch.cuda.OutOfMemoryError:
+                pass  # bounded CPU tiles below
     a = patch1.astype(np.float32)
     b = patch2.astype(np.float32)
     out = np.empty((t1, t2), dtype=np.float32)
@@ -407,7 +452,7 @@ def compute_spatial_chamfer_matrix(
         for j0 in range(0, t2, chunk_size):
             bc = b[j0 : j0 + chunk_size]  # (B2, P2, C)
             # (B1, P1, C) x (B2, P2, C) -> (B1, B2, P1, P2)
-            sim = np.einsum("ipc,jqc->ijpq", ac, bc)
+            sim = (ac.reshape(-1, c) @ bc.reshape(-1, c).T).reshape(len(ac), p1_n, len(bc), p2_n).transpose(0, 2, 1, 3)
             r2t = np.sort(sim.max(axis=3), axis=2)[:, :, -k:].mean(axis=2)
             t2r = np.sort(sim.max(axis=2), axis=2)[:, :, -k:].mean(axis=2)
             if symmetric:
@@ -415,3 +460,19 @@ def compute_spatial_chamfer_matrix(
             else:
                 out[i0 : i0 + len(ac), j0 : j0 + len(bc)] = np.maximum(r2t, t2r)
     return out
+
+def _cuda_chamfer(patch1, patch2, top_k, symmetric, chunk_size, device):
+    import torch
+
+    a, b = [torch.as_tensor(p, device=device, dtype=torch.float32) for p in (patch1, patch2)]
+    k = min(top_k, a.size(1), b.size(1))
+    out = a.new_empty((len(a), len(b)))
+    for i, x in enumerate(a.split(chunk_size)):
+        for j, y in enumerate(b.split(chunk_size)):
+            sim = (x.flatten(0, 1) @ y.flatten(0, 1).T).view(len(x), x.size(1), len(y), y.size(1))
+            forward = sim.amax(3).topk(k, dim=1).values.mean(1)
+            reverse = sim.amax(1).topk(k, dim=2).values.mean(2)
+            tile = (forward + reverse) * 0.5 if symmetric else torch.maximum(forward, reverse)
+            r, c = i * chunk_size, j * chunk_size
+            out[r:r+len(x), c:c+len(y)] = tile
+    return out.cpu().numpy()

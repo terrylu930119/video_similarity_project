@@ -39,7 +39,7 @@ const verdictFilter = ref<'all' | 'matched' | 'different'>('all')
 const reviewFilter = ref<'all' | ReviewStatus>('all')
 const sortBy = ref<'overall' | 'visual' | 'audio' | 'text'>('overall')
 
-const showBuilder = computed(() => !ws.activeJob.value || ws.builderOpen.value)
+const showBuilder = ws.showBuilder
 
 const filteredResults = computed<ComparisonResult[]>(() => {
   const rows = [...(ws.activeJob.value?.results || [])]
@@ -88,7 +88,7 @@ const jobProgressPct = computed(() => {
   const items = j.items || []
   if (!items.length) return 0
   const sum = items.reduce((acc, it) => acc + (it.percent || 0), 0)
-  return Math.round(sum / items.length)
+  return Math.min(99, Math.round(0.8 * sum / items.length + 20 * j.completed_pairs / Math.max(1, j.total_pairs)))
 })
 
 const failedItems = computed(() => (ws.activeJob.value?.items || []).filter((i) => i.status === 'failed'))
@@ -104,11 +104,7 @@ function resetFilters() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && ws.canStart.value && showBuilder.value) {
-    e.preventDefault()
-    ws.startJob()
-    return
-  }
+  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.theater')) return
   const tag = (e.target as HTMLElement)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
   const list = filteredResults.value
@@ -118,11 +114,11 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'j' || e.key === 'ArrowDown') {
     e.preventDefault()
     const next = list[Math.min(list.length - 1, curIdx + 1)]
-    if (next) ws.selectedResultId.value = next.id
+    if (next) { ws.selectedResultId.value = next.id; rowVirtualizer.value.scrollToIndex(list.indexOf(next)) }
   } else if (e.key === 'k' || e.key === 'ArrowUp') {
     e.preventDefault()
     const prev = list[Math.max(0, curIdx - 1)]
-    if (prev) ws.selectedResultId.value = prev.id
+    if (prev) { ws.selectedResultId.value = prev.id; rowVirtualizer.value.scrollToIndex(list.indexOf(prev)) }
   } else if (ws.selectedResult.value) {
     if (e.key === '1') ws.submitReview(ws.selectedResult.value.id, 'confirmed')
     if (e.key === '2') ws.submitReview(ws.selectedResult.value.id, 'false_positive')
@@ -152,6 +148,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
               {{ ws.activeJob.value.mode === 'all_pairs' ? '批次去重 N×N' : (ws.activeJob.value.ref_title || '1 對多比對') }}
             </span>
             <span class="job-meta-tags">
+              <span>門檻 {{ ws.activeJob.value.config.match_threshold ?? 60 }}%</span>
               <span>{{ jobModeLabel(ws.activeJob.value.mode) }}</span>
               <span>·</span>
               <span>{{ pipelineLabel(ws.activeJob.value.pipeline_mode) }}</span>
@@ -163,8 +160,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
           </div>
 
           <div class="job-actions">
-            <button v-if="failedCount > 0 && !ws.isRunning.value" class="btn btn-sm" @click="ws.retryFailedItems()">
-              <RotateCcw :size="12" /> 重試失敗
+            <button v-if="['failed', 'partial', 'canceled'].includes(ws.activeJob.value.status)" class="btn btn-sm" @click="ws.retryFailedItems()">
+              <RotateCcw :size="12" /> {{ ws.activeJob.value.status === 'canceled' ? '繼續任務' : '重試失敗' }}
             </button>
             <button v-if="ws.isRunning.value" class="btn btn-danger btn-sm" @click="ws.cancelActiveJob()">
               <Square :size="12" /> 停止任務
@@ -187,6 +184,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
         </header>
 
         <!-- Live Progress Line -->
+        <div v-if="ws.reconnecting.value" role="status" class="error-banner">連線中斷，正在重新取得任務進度…</div>
+        <div v-if="ws.isRunning.value" role="status" class="live-status">
+          {{ jobItems.every(it => it.status === 'completed') ? '正在對齊片段與計算分數' : '正在準備影片與特徵' }}
+          · {{ jobProgressPct }}% · 已完成 {{ ws.activeJob.value.completed_pairs }} / {{ ws.activeJob.value.total_pairs }} 組
+        </div>
         <div v-if="ws.isRunning.value" class="progress-track">
           <div class="progress-fill" :style="{ width: jobProgressPct + '%' }" />
         </div>
@@ -286,7 +288,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
             <div
               v-for="vRow in rowVirtualizer.getVirtualItems()"
               :key="filteredResults[vRow.index].id"
-              class="result-row"
+              class="result-row" role="button" tabindex="0"
+              @keydown.enter="ws.selectedResultId.value = filteredResults[vRow.index].id"
               :class="{ selected: ws.selectedResultId.value === filteredResults[vRow.index].id }"
               :style="{ transform: `translateY(${vRow.start}px)` }"
               @click="ws.selectedResultId.value = filteredResults[vRow.index].id"
@@ -736,5 +739,19 @@ onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
 .empty-state-compact {
   padding: 12px 4px;
   text-align: center;
+}
+.live-status { padding: 8px 16px; color: var(--accent-ink); background: var(--accent-soft); }
+.job-actions, .job-summary, .filter-bar, .filter-controls { flex-wrap: wrap; }
+@media(max-width: 1080px) {
+  .workspace-shell:has(.inspector) .workspace-main { display: none; }
+  .workspace-shell :deep(.inspector) { width: 100%; }
+}
+@media(max-width: 700px) {
+  .job-meta-tags, .row-modalities, .result-row > .pill:last-child { display:none; }
+  .job-topbar, .filter-bar { height:auto; padding:8px; }
+  .job-actions { gap: 4px; }
+  .row-thumb { display:none; }
+  .filter-controls { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; }
+  .filter-controls select { min-width:0; }
 }
 </style>

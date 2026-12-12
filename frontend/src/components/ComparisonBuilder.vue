@@ -38,7 +38,7 @@ const zoneOver = ref<'zone' | 'ref' | 'targets' | null>(null)
 const pageDrag = ref(false)
 const pickerOpen = ref(false)
 const fileInputEl = ref<HTMLInputElement | null>(null)
-let pendingFileAs: AddAs = 'target'
+let pendingFileAs: AddAs | null = null
 let dragDepth = 0
 
 const isOneToMany = computed(() => ws.jobMode.value === 'one_to_many')
@@ -61,6 +61,8 @@ const collection = computed<{ media: MediaItem; isRef: boolean }[]>(() => {
 const hasAnything = computed(() => !!ws.refMedia.value || ws.targetMedias.value.length > 0)
 
 const blockingHint = computed(() => {
+  if (busy.value) return busy.value
+  if (!ws.validWeights.value) return '各項權重須大於 0 且不超過 1'
   if (ws.submitting.value) return '正在建立任務…'
   if (ws.isRunning.value) return '目前有任務正在分析中，請等待完成或先停止該任務'
   if (isOneToMany.value) {
@@ -96,6 +98,7 @@ function reportErrors(errors: { source: string; error: string }[], okCount: numb
 const VIDEO_EXT = /\.(mp4|mkv|webm|mov|avi|m4v|flv|wmv|ts|mpg|mpeg)$/i
 
 async function uploadFiles(files: File[], as: AddAs) {
+  if (busy.value) return
   const vids = files.filter((f) => f.type.startsWith('video/') || VIDEO_EXT.test(f.name))
   if (!vids.length) {
     notice.value = { kind: 'error', text: '未偵測到影片檔案，支援 MP4、MKV、WebM、MOV 等格式。' }
@@ -109,6 +112,10 @@ async function uploadFiles(files: File[], as: AddAs) {
     busy.value = vids.length > 1 ? `上傳中 ${i + 1} / ${vids.length} · ${f.name}` : `上傳中 · ${f.name}`
     try {
       const m = await api.uploadMedia(f)
+      if (ws.refMedia.value?.id === m.id || ws.targetMedias.value.some(t => t.id === m.id)) {
+        errors.push({ source: f.name, error: f.name + ' 已在清單中' })
+        continue
+      }
       place(m, as === 'ref' && ok === 0 ? 'ref' : 'target')
       ok++
     } catch (e: any) {
@@ -169,7 +176,8 @@ function onFileInput(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files || [])
   input.value = ''
-  if (files.length) uploadFiles(files, pendingFileAs)
+  if (files.length) uploadFiles(files, pendingFileAs ?? effectiveAs.value)
+  pendingFileAs = null
 }
 
 /* ---------- drag & drop ---------- */
@@ -207,7 +215,9 @@ function removeFromCollection(item: { media: MediaItem; isRef: boolean }) {
 }
 
 function promoteToRef(m: MediaItem) {
+  const old = ws.refMedia.value
   ws.setRefMedia(m)
+  if (old) ws.addTargetMedia(old)
 }
 
 function clearAll() {
@@ -216,7 +226,7 @@ function clearAll() {
 }
 
 function onKey(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && ws.canStart.value) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && ws.canStart.value && !busy.value && !pickerOpen.value) {
     e.preventDefault()
     ws.startJob()
   }
@@ -248,7 +258,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
         <header class="b-head">
           <div>
             <h1>新增比對</h1>
-            <p>指定參考影片與比對目標，系統會逐一分析畫面、音訊與語音文本的重合程度。</p>
+            <p>找出影片中重複的畫面、聲音與台詞，並定位重合片段。</p>
           </div>
           <button v-if="ws.activeJob.value" class="btn btn-ghost" @click="ws.closeBuilder()">
             <ArrowLeft :size="14" /> 返回目前結果
@@ -258,7 +268,6 @@ const tabs: { id: IntakeTab; label: string }[] = [
         <!-- Settings -->
         <section class="b-settings">
           <div class="set-item">
-            <span class="section-label">比對模式</span>
             <div class="seg-control">
               <button :class="{ active: ws.jobMode.value === 'one_to_many' }" @click="ws.jobMode.value = 'one_to_many'">1 對多</button>
               <button :class="{ active: ws.jobMode.value === 'all_pairs' }" @click="ws.jobMode.value = 'all_pairs'">批次 N×N</button>
@@ -268,14 +277,9 @@ const tabs: { id: IntakeTab; label: string }[] = [
             </span>
           </div>
           <div class="set-item set-adv">
-            <span class="section-label">分析引擎</span>
-            <span class="set-hint">完整多模態（視覺＋音訊＋語音文本）</span>
-          </div>
-          <div class="set-item set-adv">
-            <span class="section-label">進階參數</span>
             <button class="adv-toggle" :class="{ open: showParams }" @click="showParams = !showParams">
               <SlidersHorizontal :size="13" />
-              <span class="mono">{{ ws.resolution.value }} · 閾值 {{ ws.matchThreshold.value }}%</span>
+              比對設定 <span class="mono">{{ ws.resolution.value }} · 門檻 {{ ws.matchThreshold.value }}%</span>
               <ChevronDown :size="13" class="chev" />
             </button>
           </div>
@@ -292,15 +296,22 @@ const tabs: { id: IntakeTab; label: string }[] = [
             </select>
           </label>
           <label class="param">
-            <span class="param-label">判定閾值 <b class="mono">{{ ws.matchThreshold.value }}%</b></span>
+            <span class="param-label">判定門檻 <b class="mono">{{ ws.matchThreshold.value }}%</b></span>
             <input v-model.number="ws.matchThreshold.value" type="range" min="40" max="90" step="5" />
           </label>
+          <label class="param">
+            <span class="param-label">畫面取樣（最多 600 幀）</span>
+            <select v-model="ws.sampleFps.value" class="select select-sm">
+              <option :value="null">依片長自動調整</option>
+              <option v-for="fps in [0.5, 1, 2, 4]" :key="fps" :value="fps">每秒 {{ fps }} 幀</option>
+            </select>
+          </label>
           <div class="param">
-            <span class="param-label">綜合分數權重</span>
+            <span class="param-label">相對權重（自動換算比例）</span>
             <div class="weights">
-              <label><span>視覺</span><input v-model.number="ws.weights.value.visual" class="input mono" type="number" step="0.05" min="0" max="1" /></label>
-              <label><span>音訊</span><input v-model.number="ws.weights.value.audio" class="input mono" type="number" step="0.05" min="0" max="1" /></label>
-              <label><span>文本</span><input v-model.number="ws.weights.value.text" class="input mono" type="number" step="0.05" min="0" max="1" /></label>
+              <label><span>視覺</span><input v-model.number="ws.weights.value.visual" class="input mono" type="number" step="0.05" min="0.05" max="1" /></label>
+              <label><span>音訊</span><input v-model.number="ws.weights.value.audio" class="input mono" type="number" step="0.05" min="0.05" max="1" /></label>
+              <label><span>文本</span><input v-model.number="ws.weights.value.text" class="input mono" type="number" step="0.05" min="0.05" max="1" /></label>
             </div>
           </div>
         </section>
@@ -336,17 +347,19 @@ const tabs: { id: IntakeTab; label: string }[] = [
           <div class="intake-body">
             <div
               v-if="tab === 'upload'"
-              class="dropzone"
+              class="dropzone" role="button" tabindex="0"
+              @keydown.enter.prevent="browseFiles(effectiveAs)"
+              @keydown.space.prevent="browseFiles(effectiveAs)"
               :class="{ over: zoneOver === 'zone' }"
               @click="browseFiles(effectiveAs)"
               @dragover.prevent.stop="zoneOver = 'zone'"
               @dragleave="zoneOver = null"
               @drop.prevent.stop="onDrop($event, effectiveAs)"
             >
-              <Upload :size="18" class="dz-icon" />
+              <Upload :size="28" class="dz-icon" />
               <div class="dz-text">
                 <div class="dz-title">拖放影片到這裡，或 <span class="dz-link">瀏覽檔案</span></div>
-                <div class="dz-sub">MP4 · MKV · WebM · MOV，可一次選取多支</div>
+                <div class="dz-sub">{{ effectiveAs === 'ref' ? '可一次選取多支，第一支作為參考影片' : '可多選 MP4、MKV、WebM 或 MOV' }}</div>
               </div>
             </div>
 
@@ -395,8 +408,8 @@ const tabs: { id: IntakeTab; label: string }[] = [
             </div>
           </div>
 
-          <div v-if="busy" class="intake-status"><span class="spinner" /> {{ busy }}</div>
-          <div v-else-if="notice" class="intake-notice" :class="notice.kind">
+          <div v-if="busy" role="status" class="intake-status"><span class="spinner" /> {{ busy }}</div>
+          <div v-else-if="notice" role="status" class="intake-notice" :class="notice.kind">
             <AlertCircle v-if="notice.kind === 'error'" :size="13" />
             <span>{{ notice.text }}</span>
             <button class="icon-btn sm" title="關閉" @click="notice = null"><X :size="12" /></button>
@@ -456,7 +469,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
               </span>
               <span class="col-count mono">{{ collection.length }}</span>
               <span class="spacer" />
-              <button v-if="collection.length" class="btn btn-ghost btn-sm" @click="clearAll">全部清空</button>
+              <button v-if="collection.length" class="btn btn-ghost btn-sm" @click="ws.targetMedias.value = []; if (!isOneToMany) ws.refMedia.value = null">清空清單</button>
             </div>
             <div
               class="tgt-list"
@@ -486,7 +499,10 @@ const tabs: { id: IntakeTab; label: string }[] = [
                 <button class="icon-btn" title="移除" @click="removeFromCollection(item)"><X :size="14" /></button>
               </div>
               <div v-if="!collection.length" class="tgt-empty">
-                {{ isOneToMany ? '尚未加入比對目標。' : '尚未加入影片。' }}可一次拖放多支影片到此處，或使用上方任一方式加入。
+                <Film :size="20" />
+                <div class="dz-title">{{ isOneToMany ? '加入比對目標' : '建立影片集合' }}</div>
+                <div class="dz-sub">拖放多支影片，或從檔案加入</div>
+                <button class="btn btn-sm" @click="browseFiles('target')"><Upload :size="12" /> 加入影片</button>
               </div>
             </div>
           </div>
@@ -511,7 +527,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
       </div>
       <div class="foot-actions">
         <button class="btn btn-ghost" :disabled="!hasAnything" @click="clearAll">清空</button>
-        <button class="btn btn-primary btn-lg" :disabled="!ws.canStart.value" @click="ws.startJob()">
+        <button class="btn btn-primary btn-lg" :disabled="!ws.canStart.value || !!busy" @click="ws.startJob()">
           <Play :size="14" /> {{ ws.submitting.value ? '建立中…' : '開始比對' }}
           <span class="kbd on-primary">Ctrl ↵</span>
         </button>
@@ -528,6 +544,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
 
 <style scoped>
 .builder {
+  flex: 1;
   position: relative;
   height: 100%;
   display: flex;
@@ -589,7 +606,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
 /* settings */
 .b-settings {
   display: grid;
-  grid-template-columns: auto auto 1fr;
+  grid-template-columns: 1fr auto;
   gap: 28px;
   padding-bottom: 20px;
   border-bottom: 1px solid var(--border-subtle);
@@ -643,7 +660,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
 
 .b-params {
   display: grid;
-  grid-template-columns: 180px 1fr 1.3fr;
+  grid-template-columns: 1fr 1fr 1fr 1.6fr;
   gap: 24px;
   padding: 14px 16px;
   margin-top: -8px;
@@ -1013,7 +1030,7 @@ const tabs: { id: IntakeTab; label: string }[] = [
 }
 
 .ref-empty {
-  aspect-ratio: 16 / 10;
+  aspect-ratio: auto;
   border-radius: var(--radius-md);
   border: 1px dashed var(--border-strong);
   display: flex;
@@ -1052,7 +1069,6 @@ const tabs: { id: IntakeTab; label: string }[] = [
 .tgt-list.empty {
   box-shadow: none;
   border: 1px dashed var(--border-strong);
-  background: transparent;
 }
 
 .tgt-row {
@@ -1181,25 +1197,33 @@ const tabs: { id: IntakeTab; label: string }[] = [
   font-weight: 500;
 }
 
-@media (max-width: 1100px) {
-  .b-inner {
-    padding: 24px 24px 20px;
-  }
-  .b-settings {
-    grid-template-columns: 1fr 1fr;
-  }
-  .set-adv {
-    grid-column: 1 / -1;
-    align-items: flex-start;
-  }
-  .b-params {
-    grid-template-columns: 1fr 1fr;
-  }
-  .b-params > :last-child {
-    grid-column: 1 / -1;
-  }
-  .b-compose {
-    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
-  }
+.b-head h1 { font-size: 26px; }
+.b-head p, .set-hint, .section-label, .dz-sub, .intake-tabs button { font-size: 13px; }
+.b-settings { align-items: center; border: none; padding: 0; }
+.set-item { flex-direction: row; align-items: center; gap: 16px; }
+.dropzone { min-height: 124px; background: var(--accent-soft); border-color: var(--border-focus); }
+.dropzone .dz-icon, .dz-link { color: var(--accent-ink); }
+.dz-title { font-size: 15px; color: var(--text-primary); }
+.b-compose { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 20px; }
+.ref-empty, .tgt-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 194px; gap: 8px; padding: 16px; }
+.ref-empty, .tgt-list { background: var(--bg-surface); border-color: var(--border-strong); }
+.b-foot { min-height: 72px; }
+@media(max-width: 1120px) {
+  .set-hint { display:none; }
+  .b-inner { padding: 24px; }
+  .b-params { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .intake-head { flex-wrap:wrap; }
+}
+@media(max-width: 700px) {
+  .b-inner { padding: 16px; gap: 16px; }
+  .b-head, .b-settings, .intake-head, .form-foot { display:flex; flex-wrap:wrap; gap:8px; }
+  .b-compose, .b-params { grid-template-columns:minmax(0,1fr); }
+  .intake-tabs { width:100%; justify-content:space-between; gap:0; }
+  .intake-tabs button { padding:0; font-size:12px; }
+  .intake-tabs svg, .kbd { display:none; }
+  .b-foot { padding: 8px 16px; gap: 6px; height:auto; flex-wrap:wrap; }
+  .foot-actions { margin-left:auto; }
+  .ref-empty, .tgt-empty { min-height: 140px; }
+  .library-block { flex-wrap:wrap; }
 }
 </style>

@@ -119,6 +119,12 @@ const activeSegments = computed<MatchedSegment[]>(() => {
   return segmentTabs.value.find((t) => t.key === segTrack.value)?.segs || []
 })
 
+watch(segTrack, async (track) => {
+  if (track === 'text') showTranscript.value = true
+  await nextTick()
+  if (activeSegments.value.length) seekSegment(0)
+})
+
 const textMeta = computed(() => {
   const t = props.result.modalities?.text
   return {
@@ -129,13 +135,13 @@ const textMeta = computed(() => {
 })
 
 function buildHighlightedTokens(sourceText: string, otherText: string): { text: string; hit: boolean }[] {
-  const limit = expandTranscript.value ? 3000 : 500
+  const limit = expandTranscript.value ? sourceText.length : 500
   const sliced = sourceText.slice(0, limit)
   if (!sliced || !otherText || textMeta.value.relation !== 'verbatim_overlap') {
     return [{ text: sliced, hit: false }]
   }
   const otherWords = otherText.toLowerCase().match(/[a-z0-9']+/g) || []
-  if (otherWords.length >= 3) {
+  if (otherWords.length >= 3 && !/[\u3040-\u9fff\uac00-\ud7af]/.test(sliced)) {
     const shingles = new Set<string>()
     for (let i = 0; i <= otherWords.length - 3; i++) {
       shingles.add(`${otherWords[i]} ${otherWords[i + 1]} ${otherWords[i + 2]}`)
@@ -233,13 +239,13 @@ function handleReview(status: ReviewStatus) {
       <!-- Score breakdown -->
       <section class="insp-section">
         <div class="section-head">
-          <span class="section-label">模態分數與可信度</span>
+          <span class="section-label">比對依據</span>
           <span class="head-meta mono">倍速 {{ result.speed_ratio.toFixed(2) }}× · 偏移 {{ result.lag_seconds.toFixed(1) }}s</span>
         </div>
         <div class="mod-list">
           <div v-for="m in modalities" :key="m.key" class="mod-item" :class="{ off: !m.available }">
             <div class="mod-row">
-              <span class="mod-label">{{ m.label }}</span>
+              <button class="mod-label" :title="'查看' + m.label + '片段'" @click="segTrack = m.key as typeof segTrack">{{ m.label }}</button>
               <div class="mod-bar">
                 <div v-if="m.available && m.value !== null" class="mod-fill" :class="`fill-${m.key}`" :style="{ width: m.value + '%' }" />
               </div>
@@ -248,7 +254,7 @@ function handleReview(status: ReviewStatus) {
             </div>
             <div class="mod-sub mono">
               <span class="mod-status-tag" :class="`st-${m.status}`">{{ m.note }}</span>
-              <span v-if="m.available">可信 {{ (m.confidence * 100).toFixed(0) }}% · 覆蓋 {{ (m.covRef * 100).toFixed(0) }}% / {{ (m.covTgt * 100).toFixed(0) }}%</span>
+              <span v-if="m.available">參考 / 目標覆蓋率 {{ (m.covRef * 100).toFixed(0) }}% / {{ (m.covTgt * 100).toFixed(0) }}%</span>
             </div>
           </div>
         </div>
@@ -262,7 +268,7 @@ function handleReview(status: ReviewStatus) {
             <button
               v-for="tab in segmentTabs"
               :key="tab.key"
-              class="seg-tab"
+              class="seg-tab" :aria-pressed="segTrack === tab.key"
               :class="{ active: segTrack === tab.key }"
               @click="segTrack = tab.key"
             >
@@ -310,7 +316,7 @@ function handleReview(status: ReviewStatus) {
           <span>詞組重合 {{ ((textMeta.lexical || 0) * 100).toFixed(0) }}%</span>
         </div>
         <div v-if="textMeta.relation === 'semantic_similar'" class="semantic-note">
-          主題語意相近但缺乏逐字重合，依 V4.1 規則不計為內容重複。
+          主題相近，缺少相同詞句，單憑此項不判定為重複。
         </div>
         <div v-if="showTranscript && (result.ref_transcript || result.target_transcript)" class="transcript">
           <div class="tr-block">
@@ -395,7 +401,7 @@ function handleReview(status: ReviewStatus) {
       </div>
     </footer>
 
-    <TheaterModal v-if="theaterOpen" :result="result" :start-at="theaterAt" @close="closeTheater" />
+    <TheaterModal v-if="theaterOpen" :result="result" :segments="activeSegments" :start-at="theaterAt" @close="closeTheater" />
   </aside>
 </template>
 
@@ -674,7 +680,7 @@ function handleReview(status: ReviewStatus) {
 
 .transcript {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0,1fr));
   gap: 12px;
 }
 
@@ -836,5 +842,15 @@ function handleReview(status: ReviewStatus) {
 .rv-btn.current .kbd {
   color: inherit;
   box-shadow: inset 0 0 0 1px currentColor;
+}
+.mod-label:hover { color: var(--accent-ink); text-decoration:underline; }
+.tr-expand { grid-column:1/-1; }
+.tr-block p { overflow-wrap:anywhere; white-space:pre-wrap; }
+@media(max-width: 560px) {
+  .section-head, .mod-sub, .review-actions { flex-wrap:wrap; }
+  .seg-table { overflow-x:auto; }
+  .seg-tr, .seg-thead { min-width:405px; }
+  .review-actions .kbd { display:none; }
+  .transcript { grid-template-columns:1fr; }
 }
 </style>

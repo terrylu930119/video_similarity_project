@@ -205,6 +205,14 @@ class YouTubeAdapter(SourceAdapter):
         lang = parts[-2] if len(parts) >= 3 else "unknown"
         return p0.read_text(encoding="utf-8", errors="replace"), lang
 
+    def subtitles_for_file(self, source, path, local_text=None, local_lang=None):
+        text, lang = self._find_best_sub(path.parent, path.stem)
+        if text:
+            return text, lang
+        if local_text:
+            return local_text, local_lang
+        return self._try_fetch_subtitles(source, path.parent, path.stem)
+
     def _try_fetch_subtitles(
         self,
         source: str,

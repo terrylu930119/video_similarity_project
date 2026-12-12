@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.deps import db, job_manager
 from backend.schemas import CreateJobReq
+from core.sources.base import SourceError
 
 
 router = APIRouter(tags=["jobs"])
@@ -29,7 +30,7 @@ def create_job(req: CreateJobReq):
     try:
         job = job_manager.create_and_start_job(req)
         return {"job": job}
-    except ValueError as e:
+    except (SourceError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -65,7 +66,7 @@ def retry_failed(job_id: str):
         job = job_manager.retry_failed(job_id)
         return {"job": job}
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=409 if db.get_job(job_id) else 404, detail=str(e))
 
 
 @router.get("/jobs/{job_id}/export")

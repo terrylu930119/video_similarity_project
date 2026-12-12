@@ -2,10 +2,12 @@
 import { onMounted, ref } from 'vue'
 import { CheckCircle2, Cpu, KeyRound, ShieldCheck, Trash2 } from 'lucide-vue-next'
 import { useTelemetry } from '@/composables/useTelemetry'
+import { useWorkspace } from '@/composables/useWorkspace'
 import { useTheme } from '@/composables/useTheme'
 import { api } from '@/services/api'
 import type { AppSettings, SiteAuthStatus } from '@/types/api'
 
+const ws = useWorkspace()
 const { telemetry, refreshTelemetry } = useTelemetry()
 const { themeMode, setTheme } = useTheme()
 
@@ -30,7 +32,13 @@ onMounted(loadAll)
 
 async function saveSettings() {
   if (!settings.value) return
-  settings.value = await api.patchSettings(settings.value)
+  try {
+    settings.value = await api.patchSettings(settings.value)
+    ws.applyConfig({ ...settings.value })
+  } catch {
+    msg.value = '無法儲存設定'
+    return
+  }
   msg.value = '設定已儲存'
   setTimeout(() => (msg.value = null), 2000)
 }
@@ -189,6 +197,15 @@ function statusLabel(st: string) {
               <option value="1080p">1080p</option>
             </select>
           </div>
+          <label class="form-row">預設判定門檻 {{ settings.match_threshold }}%
+            <input type="range" min="40" max="90" step="5" v-model.number="settings.match_threshold" @change="saveSettings" />
+          </label>
+          <label class="form-row">無字幕時的語音辨識
+            <select class="select" v-model="settings.whisper_model" @change="saveSettings">
+              <option value="small">Whisper small</option>
+              <option value="medium">Whisper medium</option>
+            </select>
+          </label>
         </template>
 
         <div v-if="telemetry" class="hw-box">
@@ -364,5 +381,11 @@ function statusLabel(st: string) {
 .hw-row {
   display: flex;
   justify-content: space-between;
+}
+@media(max-width: 960px) {
+  .settings-grid { grid-template-columns: minmax(0,1fr); }
+  .hw-row, .view-header, .form-row, .probe-tester { flex-wrap:wrap; }
+  .panel { min-width:0; }
+  .hw-row span { overflow-wrap:anywhere; }
 }
 </style>

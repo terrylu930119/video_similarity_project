@@ -1,8 +1,7 @@
 """
 V2 GPU-accelerated batched visual feature extractor.
 
-Supports experimenting with multiple backbones (DINOv2-Small, CLIP-ViT-B/32, SigLIP-Base)
-using direct numpy->tensor FP16 batched inference without disk JPEG roundtrips.
+DINOv2-Small using direct numpy->tensor FP16 batched inference without disk JPEG roundtrips.
 """
 
 from __future__ import annotations
@@ -80,6 +79,7 @@ def _preprocess_frames_to_tensor(
     size: int,
     mean: Tuple[float, float, float],
     std: Tuple[float, float, float],
+    device: torch.device = torch.device("cpu"),
 ) -> torch.Tensor:
     """Resize (T, H, W, 3) uint8 RGB frames and normalize into (T, 3, size, size) float32 tensor."""
     resized = np.empty((len(frames), size, size, 3), dtype=np.uint8)
@@ -89,9 +89,9 @@ def _preprocess_frames_to_tensor(
         else:
             resized[i] = cv2.resize(f, (size, size), interpolation=cv2.INTER_AREA)
 
-    t = torch.from_numpy(resized).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
-    mean_t = torch.tensor(mean, dtype=torch.float32).view(1, 3, 1, 1)
-    std_t = torch.tensor(std, dtype=torch.float32).view(1, 3, 1, 1)
+    t = torch.from_numpy(resized).to(device).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
+    mean_t = torch.tensor(mean, device=device, dtype=torch.float32).view(1, 3, 1, 1)
+    std_t = torch.tensor(std, device=device, dtype=torch.float32).view(1, 3, 1, 1)
     t.sub_(mean_t).div_(std_t)
     return t
 
@@ -110,14 +110,15 @@ def extract_visual_features(
 
     model, spec = visual_backbone_manager.get(model_key)
     device = gpu_manager.get_device()
-    tensor_all = _preprocess_frames_to_tensor(frames, spec["size"], spec["mean"], spec["std"])
 
     embs = []
     patches = []
     use_amp = device.type == "cuda"
     with torch.inference_mode():
-        for i in range(0, len(tensor_all), batch_size):
-            batch = tensor_all[i:i + batch_size].to(device, non_blocking=True)
+        for i in range(0, len(frames), batch_size):
+            batch = _preprocess_frames_to_tensor(
+                frames[i:i + batch_size], spec["size"], spec["mean"], spec["std"], device
+            )
             if use_amp:
                 batch = batch.half()
                 with torch.amp.autocast("cuda", dtype=torch.float16):
@@ -170,11 +171,6 @@ def _forward_backbone_with_patches(
     return global_emb, patch_grid
 
 
-def _forward_backbone(model: torch.nn.Module, model_key: str, batch: torch.Tensor) -> torch.Tensor:
-    g_out, _ = _forward_backbone_with_patches(model, model_key, batch)
-    return g_out
-
-
 def compute_video_descriptor(frame_embs: np.ndarray) -> np.ndarray:
     """
     Compact video-level descriptor (mean + 2-half temporal pyramid) for fast
@@ -185,7 +181,7 @@ def compute_video_descriptor(frame_embs: np.ndarray) -> np.ndarray:
     g_mean = frame_embs.mean(axis=0)
     mid = max(1, len(frame_embs) // 2)
     h1 = frame_embs[:mid].mean(axis=0)
-    h2 = frame_embs[mid:].mean(axis=0)
+    h2 = frame_embs[mid:].mean(axis=0) if mid < len(frame_embs) else h1
     desc = np.concatenate([g_mean, h1, h2], axis=0)
     norm = np.linalg.norm(desc) + 1e-8
     return (desc / norm).astype(np.float32)

@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
+from collections import defaultdict
+from difflib import SequenceMatcher
 
 import numpy as np
 import torch
@@ -98,13 +100,13 @@ def parse_subtitle_cues(raw_text: str) -> List[Dict[str, Any]]:
     cues: List[Dict[str, Any]] = []
     cur_s, cur_e = None, None
     buf: List[str] = []
-    ts_re = re.compile(r"^(\d{1,2}:?\d{2}:\d{2}[\.,]\d{3})\s*-->\s*(\d{1,2}:?\d{2}:\d{2}[\.,]\d{3})")
+    ts_re = re.compile(r"^((?:\d{1,}:\d{2}|\d{1,2}):\d{2}[\.,]\d{3})\s*-->\s*((?:\d{1,}:\d{2}|\d{1,2}):\d{2}[\.,]\d{3})")
 
     def _flush():
         nonlocal cur_s, cur_e, buf
         if cur_s is not None and cur_e is not None and buf:
             txt = re.sub(r"<[^>]+>", "", " ".join(buf)).strip()
-            if txt and (not cues or cues[-1]["text"] != txt):
+            if txt and cur_e > cur_s and (not cues or cues[-1]["text"] != txt or cur_s >= cues[-1]["end"]):
                 cues.append({"start": round(cur_s, 2), "end": round(cur_e, 2), "text": txt})
         cur_s, cur_e, buf = None, None, []
 
@@ -313,7 +315,7 @@ def _is_cross_lingual(t1: Dict[str, Any], t2: Dict[str, Any]) -> Tuple[bool, str
     def _norm(lang: Optional[str], txt: str) -> tuple[str, bool]:
         if lang:
             low = lang.strip().lower()
-            if low not in ("", "unknown", "sub"):
+            if low not in ("", "unknown", "sub", "latin"):
                 if low.startswith("zh"):
                     return "zh", True
                 return low.split("-")[0], True
@@ -380,6 +382,15 @@ def _lexical_containment(t1: str, t2: str) -> float:
     return _char_ngram_containment(t1, t2, n=4)
 
 
+def _window_grams(text: str) -> set:
+    if _detect_script_family(text) == "latin":
+        words = re.findall(r"[\w']+", text.casefold())
+        if len(words) >= 3:
+            return {tuple(words[i:i+3]) for i in range(len(words)-2)}
+    chars = re.sub(r"\s+", "", text.casefold())
+    return {chars[i:i+4] for i in range(len(chars)-3)}
+
+
 def _group_cues(cues: List[Dict[str, Any]], win_sec: float = 10.0) -> List[Dict[str, Any]]:
     """Group timestamped cues into ~10s overlapping-free windows for localized text matching."""
     if not cues:
@@ -407,6 +418,40 @@ def _group_cues(cues: List[Dict[str, Any]], win_sec: float = 10.0) -> List[Dict[
     return groups
 
 
+def _exact_cue_run(ref, target):
+    """Locate a complete, verbatim sequence of timed cues before grouping into windows."""
+    if min(len(ref), len(target)) < 2:
+        return None
+    def keys(cues):
+        return [" ".join(c["text"].casefold().split()) for c in cues]
+    a, b = keys(ref), keys(target)
+    if min(sum(map(len, a)), sum(map(len, b))) < 16:
+        return None
+    i, j, n = SequenceMatcher(None, a, b, autojunk=False).find_longest_match()
+    if n != min(len(a), len(b)):
+        return None
+    return [(i + k, j + k, 1.0) for k in range(n)]
+
+
+def _consistent_windows(pairs, ref, target):
+    """Check for repeated offset evidence before treating two long tracks as translations."""
+    if min(len(ref), len(target)) < 4:
+        return pairs
+    offsets = [ref[i]["start"] - target[j]["start"] for i, j, _ in pairs]
+    retained = []
+    # Longer tracks offer more opportunities for accidental semantic matches.
+    required_neighbors = 2 if min(len(ref), len(target)) >= 10 else 1
+    for (i, j, score), offset in zip(pairs, offsets):
+        neighbors = 0
+        for (k, l, _), other in zip(pairs, offsets):
+            if (i-k)*(j-l) > 0 and abs(offset - other) <= 4 + 0.15 * abs(ref[i]["start"] - ref[k]["start"]):
+                neighbors += 1
+                if neighbors >= required_neighbors:
+                    retained.append((i, j, score))
+                    break
+    return retained
+
+
 def _align_text_segments(
     s_ref: List[Dict[str, Any]],
     s_tgt: List[Dict[str, Any]],
@@ -422,35 +467,57 @@ def _align_text_segments(
     t_dur = max(1e-3, float(s_tgt[-1]["end"]) - float(s_tgt[0]["start"]))
 
     matched_pairs: List[Tuple[int, int, float]] = []
-    if cross:
+    exact = None if cross else _exact_cue_run(s_ref, s_tgt)
+    if exact:
+        g_ref, g_tgt, matched_pairs = s_ref, s_tgt, exact
+    elif cross:
         model = text_model_manager.get_embedder()
         with torch.inference_mode():
-            er = model.encode([g["text"] for g in g_ref], convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False)
-            et = model.encode([g["text"] for g in g_tgt], convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False)
-        sim = np.asarray(er) @ np.asarray(et).T
+            both = model.encode([g["text"] for g in g_ref + g_tgt], convert_to_numpy=True,
+                                normalize_embeddings=True, show_progress_bar=False)
+        vectors = np.asarray(both, dtype=np.float32)
+        sim = vectors[:len(g_ref)] @ vectors[len(g_ref):].T
+        reverse = sim.argmax(axis=0)
         for i in range(len(g_ref)):
             j = int(np.argmax(sim[i]))
-            if float(sim[i, j]) >= 0.62:
+            if reverse[j] == i and float(sim[i, j]) >= 0.62:
                 matched_pairs.append((i, j, float(sim[i, j])))
     else:
+        # Build each window once. Only score pairs that share a shingle.
+        index = defaultdict(list)
+        targets = [_window_grams(g["text"]) for g in g_tgt]
+        for j, grams in enumerate(targets):
+            for gram in grams:
+                index[gram].append(j)
         for i, gr in enumerate(g_ref):
-            best_j, best_s = -1, 0.0
-            for j, gt in enumerate(g_tgt):
-                s = _lexical_containment(gr["text"], gt["text"])
-                if s > best_s:
-                    best_s, best_j = s, j
-            if best_j >= 0 and best_s >= 0.25:
-                matched_pairs.append((i, best_j, best_s))
+            grams = _window_grams(gr["text"])
+            counts = defaultdict(int)
+            for gram in grams:
+                for j in index[gram]:
+                    counts[j] += 1
+            if counts:
+                score, _, j = max((n / min(len(grams), len(targets[j])), -abs(i-j), j)
+                                  for j, n in counts.items())
+                if score >= 0.25:
+                    matched_pairs.append((i, j, score))
 
+    if cross:
+        matched_pairs = _consistent_windows(matched_pairs, g_ref, g_tgt)
     if not matched_pairs:
         return [], 0.0, 0.0
 
     # Merge contiguous matched cue windows
     segs: List[Dict[str, Any]] = []
-    for i, j, sc in matched_pairs:
+    # One target cue window cannot substantiate several independent matches.
+    best_by_target = {}
+    for pair in matched_pairs:
+        j = pair[1]
+        if j not in best_by_target or pair[2] > best_by_target[j][2]:
+            best_by_target[j] = pair
+    for i, j, sc in sorted(best_by_target.values()):
         rs, re_ = float(g_ref[i]["start"]), float(g_ref[i]["end"])
         ts, te = float(g_tgt[j]["start"]), float(g_tgt[j]["end"])
-        if segs and rs <= segs[-1]["ref_end"] + 4.0 and abs(ts - segs[-1]["target_end"]) <= 6.0:
+        if segs and rs <= segs[-1]["ref_end"] + 4.0 and 0 <= ts - segs[-1]["target_end"] <= 6.0:
             segs[-1]["ref_end"] = round(max(segs[-1]["ref_end"], re_), 2)
             segs[-1]["target_start"] = round(min(segs[-1]["target_start"], ts), 2)
             segs[-1]["target_end"] = round(max(segs[-1]["target_end"], te), 2)
@@ -467,6 +534,9 @@ def _align_text_segments(
                 "speed_ratio": 1.0,
             })
 
+    for segment in segs:
+        segment["speed_ratio"] = round((segment["ref_end"] - segment["ref_start"]) /
+                                       max(0.01, segment["target_end"] - segment["target_start"]), 3)
     cov_r = min(1.0, sum(max(0.0, s["ref_end"] - s["ref_start"]) for s in segs) / r_dur)
     cov_t = min(1.0, sum(max(0.0, s["target_end"] - s["target_start"]) for s in segs) / t_dur)
     return segs, round(cov_r, 4), round(cov_t, 4)
@@ -481,7 +551,7 @@ def compare_text_features(
     m1 = bool(t1.get("meaningful"))
     m2 = bool(t2.get("meaningful"))
     if not m1 or not m2:
-        bad = t1 if not m1 else t2
+        bad = t2 if t2.get("state") == "error" or m1 else t1
         state = bad.get("state") or ("unavailable" if bad.get("source") == "none" else "error" if bad.get("source") == "error" else "insufficient_data")
         return {
             "text_score": None,
@@ -616,21 +686,10 @@ def compare_text_features(
     txt_segs, cov_r, cov_t = ([], 0.0, 0.0)
     if text_rel in ("verbatim_overlap", "cross_lingual_match") and s_ref and s_tgt:
         txt_segs, cov_r, cov_t = _align_text_segments(s_ref, s_tgt, cross=cross)
-        if not txt_segs and score >= 0.65:
-            r0, r1 = float(s_ref[0]["start"]), float(s_ref[-1]["end"])
-            t0, t1_e = float(s_tgt[0]["start"]), float(s_tgt[-1]["end"])
-            if r1 > r0 and t1_e > t0:
-                txt_segs = [{
-                    "ref_start": round(r0, 2),
-                    "ref_end": round(r1, 2),
-                    "target_start": round(t0, 2),
-                    "target_end": round(t1_e, 2),
-                    "duration": round(max(r1 - r0, t1_e - t0), 2),
-                    "confidence": score,
-                    "speed_ratio": 1.0,
-                }]
-                cov_r = round(score, 4)
-                cov_t = round(score, 4)
+        if cross and not txt_segs and min(len(_group_cues(s_ref, 8)), len(_group_cues(s_tgt, 8))) >= 4:
+            text_rel = "semantic_similar"
+            score = round(0.60 * sem_cal, 4)
+            status_str += "，缺少一致的時間對應"
 
     txt_state = (
         "matched" if text_rel in ("verbatim_overlap", "cross_lingual_match")

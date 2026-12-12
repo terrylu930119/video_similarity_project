@@ -14,29 +14,38 @@ const items = ref<MediaItem[]>([])
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const q = ref('')
-const source = ref<'all' | 'local' | 'youtube' | 'bilibili'>('all')
+const source = ref<'all' | 'local' | 'youtube' | 'bilibili' | 'generic'>('all')
 const searchEl = ref<HTMLInputElement | null>(null)
 
 let debounce: number | undefined
-async function load() {
+const more = ref(false)
+let request = 0
+async function load(append = false) {
+  const id = ++request
   loading.value = true
   loadError.value = null
   try {
-    items.value = await api.listMedia({
+    const page = await api.listMedia({
+      offset: append ? items.value.length : 0,
       source_type: source.value === 'all' ? undefined : source.value,
       q: q.value.trim() || undefined,
     })
+    if (id === request) {
+      more.value = page.length === 200
+      items.value = append ? [...items.value, ...page] : page
+    }
   } catch (e: any) {
+    if (id !== request) return
     loadError.value = e?.response?.data?.detail || e?.message || '無法載入媒體庫'
   } finally {
-    loading.value = false
+    if (id === request) loading.value = false
   }
 }
 
-watch(source, load)
+watch(source, () => load())
 watch(q, () => {
   window.clearTimeout(debounce)
-  debounce = window.setTimeout(load, 220)
+  debounce = window.setTimeout(() => load(), 220)
 })
 
 const isOneToMany = computed(() => ws.jobMode.value === 'one_to_many')
@@ -97,7 +106,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="seg-control">
               <button
-                v-for="s in (['all', 'local', 'youtube', 'bilibili'] as const)"
+                v-for="s in (['all', 'local', 'youtube', 'bilibili', 'generic'] as const)"
                 :key="s"
                 :class="{ active: source === s }"
                 @click="source = s"
@@ -111,7 +120,7 @@ onBeforeUnmount(() => {
             <div v-if="loading && !items.length" class="pk-empty">載入媒體庫中…</div>
             <div v-else-if="loadError" class="pk-empty err">
               {{ loadError }}
-              <button class="btn btn-sm" @click="load">重試</button>
+              <button class="btn btn-sm" @click="load()">重試</button>
             </div>
             <div v-else-if="!items.length" class="pk-empty">
               {{ q || source !== 'all' ? '沒有符合條件的素材。' : '媒體庫目前是空的，請先上傳或匯入影片。' }}
@@ -141,6 +150,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+            <button v-if="more" class="btn" :disabled="loading" @click="load(true)">載入更多</button>
           </div>
 
           <footer class="pk-foot">
@@ -361,5 +371,10 @@ onBeforeUnmount(() => {
 .picker-enter-from,
 .picker-leave-to {
   opacity: 0;
+}
+@media(max-width: 700px) {
+  .pk-toolbar, .pk-actions { flex-wrap:wrap; }
+  .pk-thumb { display:none; }
+  .pk-toolbar .seg-control { overflow:auto; }
 }
 </style>

@@ -24,7 +24,6 @@ DEFAULT_SETTINGS: Dict[str, object] = {
     "weights": {"visual": 0.45, "audio": 0.30, "text": 0.25},
     "whisper_model": "small",
     "sample_fps": None,               # null = adaptive
-    "max_workers": 3,
 }
 
 

@@ -1,4 +1,4 @@
-"""Windows one-click launcher for Video Similarity Studio V4.1 (FastAPI + Vite)."""
+"""Windows one-click launcher for Video Similarity Studio V4.2 (FastAPI + Vite)."""
 
 import subprocess
 import sys
@@ -35,14 +35,18 @@ subprocess.Popen(f'start "Video Similarity Backend" cmd /k {backend_cmd}', cwd=s
 print("[🌱] 開啟前端 Vite 介面 (http://localhost:5173)...")
 subprocess.Popen(f'start "Video Similarity Frontend" cmd /k {frontend_cmd}', cwd=str(FRONTEND_DIR), shell=True)
 
-print("[🌐] 等待後端健康檢查就緒...")
-for _ in range(15):
-    try:
-        with urllib.request.urlopen(HEALTH_URL, timeout=1.5) as resp:
-            if resp.status == 200:
-                break
-    except Exception:
+for url in (HEALTH_URL, VITE_URL):
+    print(f"等待服務就緒 {url}")
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    break
+        except OSError:
+            pass
         time.sleep(0.5)
+    else:
+        sys.exit(f"服務無法連線 {url}，請檢查啟動視窗中的錯誤訊息。")
 
 webbrowser.open(VITE_URL)
-print("[✅] Video Similarity Studio V4.1 服務已啟動完畢！")
+print("Video Similarity Studio V4.2 服務已啟動完畢！")

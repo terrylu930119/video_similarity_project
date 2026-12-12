@@ -1,4 +1,6 @@
 [tool.pytest.ini_options]
+# Windows pyreadline3 keeps console handles beyond pytest's fd capture lifetime.
+addopts = "--capture=sys"
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"

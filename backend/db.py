@@ -4,6 +4,7 @@ Thread-safe SQLite (WAL mode) persistence layer for media, jobs, results, and se
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import sqlite3
 import threading
@@ -21,15 +22,20 @@ class Database:
         self._lock = threading.RLock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn.execute("PRAGMA foreign_keys=ON;")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS media_items (
@@ -111,6 +117,11 @@ class Database:
                     FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
                 );
 
+                CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_items_job ON job_items(job_id, role);
+                CREATE INDEX IF NOT EXISTS idx_results_job_score ON comparison_results(job_id, overall_score DESC);
+                CREATE INDEX IF NOT EXISTS idx_media_updated ON media_items(updated_at DESC);
+
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL
@@ -128,6 +139,23 @@ class Database:
             conn.commit()
 
     # --------------- Media CRUD ---------------
+    def legacy_local_paths(self) -> Dict[str, str]:
+        with self._connect() as conn:
+            return dict(conn.execute(
+                "SELECT canonical_id, file_path FROM media_items WHERE source_type='local' "
+                "AND length(canonical_id)=30 AND file_path IS NOT NULL"
+            ))
+
+    def upgrade_local_id(self, old_id: str, path: str, digest: str) -> bool:
+        # Check the path again after hashing outside the DB lock. A competing
+        # import may already own the new key, in which case upsert will find it.
+        with self._lock, self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE OR IGNORE media_items SET canonical_id=?, sha256=? "
+                "WHERE canonical_id=? AND file_path=? AND source_type='local'",
+                ("local:" + digest, digest, old_id, path),
+            ).rowcount)
+
     def upsert_media(self, item: Dict[str, Any]) -> Dict[str, Any]:
         now = int(time.time())
         with self._lock, self._connect() as conn:
@@ -141,6 +169,7 @@ class Database:
                 conn.execute(
                     """
                     UPDATE media_items SET
+                        source_uri = COALESCE(?, source_uri),
                         title = COALESCE(?, title),
                         duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
                         width = CASE WHEN ? > 0 THEN ? ELSE width END,
@@ -158,6 +187,7 @@ class Database:
                     WHERE id = ?
                     """,
                     (
+                        item.get("source_uri"),
                         item.get("title"),
                         item.get("duration", 0.0), item.get("duration", 0.0),
                         item.get("width", 0), item.get("width", 0),
@@ -221,6 +251,7 @@ class Database:
         q: Optional[str] = None,
         sort_by: str = "updated_at",
         limit: int = 200,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM media_items WHERE 1=1"
         params: List[Any] = []
@@ -235,8 +266,8 @@ class Database:
             "title": "LOWER(title) ASC, updated_at DESC",
             "duration": "duration DESC, updated_at DESC",
         }.get(sort_by, "updated_at DESC")
-        sql += f" ORDER BY {order_col} LIMIT ?"
-        params.append(limit)
+        sql += f" ORDER BY {order_col}, id LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
         with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [self._row_to_media(r) for r in rows]
@@ -322,7 +353,7 @@ class Database:
             conn.execute(f"UPDATE job_items SET {', '.join(cols)} WHERE id = ?", vals)
             conn.commit()
 
-    def insert_result(self, res: Dict[str, Any]) -> Dict[str, Any]:
+    def insert_result(self, res: Dict[str, Any], completed_pairs: Optional[int] = None) -> Dict[str, Any]:
         now = int(time.time())
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -361,8 +392,24 @@ class Database:
                     now,
                 ),
             )
-            conn.commit()
-        return self.get_result(res["id"])  # type: ignore[return-value]
+            if completed_pairs is not None:
+                conn.execute("UPDATE jobs SET completed_pairs=? WHERE id=?", (completed_pairs, res["job_id"]))
+            row = conn.execute("SELECT * FROM comparison_results WHERE id=?", (res["id"],)).fetchone()
+            return self._row_to_result(row)
+
+    def cancel_pending(self, job_id: str) -> bool:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            changed = conn.execute(
+                "UPDATE jobs SET status='canceled', finished_at=? WHERE id=? AND status IN ('queued','running')",
+                (now, job_id),
+            ).rowcount
+            if changed:
+                conn.execute(
+                    """UPDATE job_items SET status='canceled', phase='canceled', message='已取消', updated_at=?
+                       WHERE job_id=? AND status IN ('queued','running')""", (now, job_id)
+                )
+            return bool(changed)
 
     def recover_stale_jobs(self) -> int:
         """Mark interrupted queued/running jobs from prior crash/restart as failed so users can retry."""
@@ -473,7 +520,7 @@ class Database:
                 FROM job_items ji
                 LEFT JOIN media_items m ON ji.media_id = m.id
                 WHERE ji.job_id = ?
-                ORDER BY ji.role ASC, ji.id ASC
+                ORDER BY ji.role ASC, ji.rowid ASC
                 """,
                 (job_id,),
             ).fetchall()
@@ -509,7 +556,7 @@ class Database:
                        (SELECT COUNT(*) FROM comparison_results r WHERE r.job_id = j.id) AS result_count
                 FROM jobs j
                 LEFT JOIN media_items m ON j.ref_media_id = m.id
-                ORDER BY j.created_at DESC
+                ORDER BY j.created_at DESC, j.rowid DESC
                 LIMIT ?
                 """,
                 (limit,),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-vue-next'
 import { useWorkspace } from '@/composables/useWorkspace'
 import { api } from '@/services/api'
@@ -10,10 +10,34 @@ const ws = useWorkspace()
 const jobs = ref<JobRecord[]>([])
 const loading = ref(false)
 
+const query = ref('')
+const scope = ref('all')
+const error = ref('')
+const visible = computed(() => jobs.value.filter(j => {
+  const text = [j.ref_title, j.id, jobModeLabel(j.mode)].join(' ').toLowerCase()
+  if (!text.includes(query.value.trim().toLowerCase())) return false
+  if (scope.value === 'attention') return ['failed', 'partial', 'canceled'].includes(j.status)
+  if (scope.value === 'matches') return !!j.match_count
+  return scope.value === 'all' || j.status === scope.value
+}))
+
+async function open(id: string, retry = false) {
+  error.value = ''
+  try {
+    if (retry) await api.retryFailed(id)
+    await ws.openJob(id)
+  } catch (e: any) {
+    error.value = e.response?.data?.detail || '無法開啟任務，請重新整理後再試。'
+  }
+}
+
 async function loadJobs() {
   loading.value = true
   try {
+    error.value = ''
     jobs.value = await api.listJobs()
+  } catch {
+    error.value = '無法取得任務紀錄，請檢查後端連線。'
   } finally {
     loading.value = false
   }
@@ -30,10 +54,6 @@ function formatDate(ts: number) {
   })
 }
 
-async function retry(id: string) {
-  await api.retryFailed(id)
-  await ws.openJob(id)
-}
 </script>
 
 <template>
@@ -41,15 +61,28 @@ async function retry(id: string) {
     <header class="view-header">
       <div>
         <h2>任務紀錄</h2>
-        <p>所有歷史比對任務、人工審核狀態與報表皆已持久化儲存於本機資料庫。</p>
+        <p>查看最近 50 筆任務、繼續中斷的比對，或匯出審核紀錄。</p>
       </div>
       <button class="btn btn-ghost" @click="loadJobs"><RefreshCw :size="13" /> 重新整理</button>
     </header>
 
+    <div class="tools">
+      <input type="search" v-model="query" class="input" placeholder="搜尋參考影片、模式或任務編號" />
+      <select class="select" v-model="scope" aria-label="篩選任務">
+        <option value="all">全部任務</option>
+        <option value="matches">有疑似重複</option>
+        <option value="running">分析中</option>
+        <option value="attention">失敗或中斷</option>
+        <option value="completed">已完成</option>
+      </select>
+      <span>{{ visible.length }} / {{ jobs.length }}</span>
+    </div>
+    <div v-if="error" role="alert">{{ error }}</div>
     <div class="table-wrap">
       <div v-if="loading && !jobs.length" class="empty-msg">載入任務紀錄中...</div>
       <div v-else-if="!jobs.length" class="empty-msg">尚無比對任務紀錄。</div>
 
+      <div v-else-if="!visible.length" class="empty-msg">沒有符合條件的任務</div>
       <table v-else class="hist-table">
         <thead>
           <tr>
@@ -63,7 +96,7 @@ async function retry(id: string) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="j in jobs" :key="j.id">
+          <tr v-for="j in visible" :key="j.id">
             <td class="mono">{{ formatDate(j.created_at) }}</td>
             <td>{{ jobModeLabel(j.mode) }} · {{ pipelineLabel(j.pipeline_mode) }}</td>
             <td class="title-cell">{{ j.ref_title || (j.mode === 'all_pairs' ? '多影片去重' : j.id) }}</td>
@@ -75,8 +108,8 @@ async function retry(id: string) {
             <td class="mono">{{ j.completed_pairs }} / {{ j.total_pairs }}</td>
             <td class="mono">{{ j.match_count ?? 0 }}</td>
             <td class="ops">
-              <button class="btn btn-sm" @click="ws.openJob(j.id)"><ExternalLink :size="12" /> 開啟</button>
-              <button v-if="j.failed_items > 0" class="btn btn-sm" @click="retry(j.id)"><RotateCcw :size="12" /> 重試</button>
+              <button class="btn btn-sm" @click="open(j.id)"><ExternalLink :size="12" /> 開啟</button>
+              <button v-if="['failed','partial','canceled'].includes(j.status)" class="btn btn-sm" @click="open(j.id,true)"><RotateCcw :size="12" /> 重試</button>
               <a :href="api.exportJobUrl(j.id, 'csv')" class="btn btn-ghost btn-sm"><Download :size="12" /> CSV</a>
             </td>
           </tr>
@@ -158,4 +191,10 @@ async function retry(id: string) {
   display: flex;
   gap: 6px;
 }
+.tools { display:flex; align-items:center; gap:12px; white-space:nowrap; }
+.tools input { max-width:360px; min-width:0; }
+.tools select { width:auto; }
+.table-wrap { overflow:auto; }
+.hist-table { min-width:780px; }
+[role=alert] { color:var(--status-danger); }
 </style>

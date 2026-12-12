@@ -1,0 +1,146 @@
+// Run with Playwright and Chrome against an isolated VSS_DATA_DIR on the test ports.
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const http = require('node:http')
+const { once } = require('node:events')
+const root = path.resolve('benchmarks/corpus')
+const base = path.join(root, 'base/base_00.mp4')
+const clip = path.join(root, 'variants/b0_clip_6_15.mp4')
+const speed = path.join(root, 'variants/b0_speed_125x_60fps.mp4')
+
+async function run() {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  let available = false
+  const origin = http.createServer((req, res) => {
+    if (!available || req.url !== '/excerpt.mp4') return res.writeHead(404).end()
+    res.writeHead(200, {'Content-Type':'video/mp4', 'Content-Length':fs.statSync(clip).size})
+    fs.createReadStream(clip).pipe(res)
+  })
+  origin.listen(0, '127.0.0.1')
+  await once(origin, 'listening')
+  const page = await browser.newPage({viewport: {width:1440, height:900}})
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(12000)
+  const loc = s => page.locator(s)
+  const button = name => page.getByRole('button',{name}).first()
+  const capture = name => process.env.SHOTS && page.screenshot({path:path.join(process.env.SHOTS,name+'.png')})
+  const complete = async () => {
+    await loc('.job-summary').getByText('已完成',{exact:true}).waitFor({timeout:120000})
+    await loc('.inspector').waitFor()
+  }
+  const add = async paths => {
+    const picker = page.waitForEvent('filechooser')
+    await loc('.dropzone').click()
+    await (await picker).setFiles(paths)
+    await loc('.intake-notice').waitFor()
+  }
+  const play = async () => {
+    await page.waitForFunction(() => [...document.querySelectorAll('.inspector video')].filter(v => v.readyState>=2 && !v.seeking).length === 2)
+    const state = () => loc('.inspector video').evaluateAll(els => els.map(v=>[v.currentTime,v.playbackRate]))
+    const before = await state()
+    await loc('.play-btn').click()
+    await page.waitForTimeout(1700)
+    await loc('.play-btn').click()
+    const after = await state()
+    const seconds = after.map((v,i)=>v[0]-before[i][0])
+    const drift = Math.abs(seconds[1]-seconds[0]*after[1][1])
+    assert(seconds.every(n=>n>0.6))
+    assert(drift < 0.22)
+    console.log('Playback', {seconds, drift, targetRate:after[1][1]})
+  }
+  try {
+    await page.goto('http://127.0.0.1:15173/',{waitUntil:'networkidle'})
+    for (const width of [320,768,1024,1440]) {
+      await page.setViewportSize({width,height:900})
+      await capture('home'+width)
+      assert(await loc('.b-scroll').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'builder overflow '+width)
+    }
+    await add([base,speed])
+    await loc('.adv-toggle').click()
+    await loc('.b-params input[type=range]').fill('75')
+    await button(/開始比對/).click()
+    await complete()
+    assert.match(await loc('.job-summary').innerText(),/75%/)
+    await play()
+    assert(Math.abs(await loc('.inspector video').nth(1).evaluate(v=>v.playbackRate)-0.8)<0.01)
+    await loc('.seg-tab').nth(1).click()
+    await loc('.seg-tr').first().click()
+    await loc('.seg-tab').nth(2).click()
+    await loc('.seg-tab').nth(3).click()
+    await loc('.transcript').waitFor()
+    assert((await loc('.tr-block').allInnerTexts()).every(t=>t.length>15))
+    await loc('.seg-tab').first().click()
+    await loc('[title*="劇院模式"]').click()
+    await loc('.theater video').nth(1).waitFor()
+    await page.keyboard.press('Escape')
+    await loc('.theater').waitFor({state:'hidden'})
+    await loc('.insp-footer input').fill('時間軸已核對')
+    await loc('.rv-confirm').click()
+    await loc('.rv-confirm.current').waitFor()
+    const download = page.waitForEvent('download')
+    await page.getByText('CSV',{exact:true}).first().click()
+    assert(fs.readFileSync(await (await download).path(),'utf8').includes('時間軸已核對'))
+    await page.reload()
+    await complete()
+    assert.equal(await loc('.insp-footer input').inputValue(),'時間軸已核對')
+    await button('任務紀錄').click()
+    await loc('.tools input').fill('base_00')
+    await button('開啟').click()
+    await complete()
+    for (const width of [1440,1024,768,320]) {
+      await page.setViewportSize({width,height:900})
+      await capture('pair'+width)
+      assert(await loc('.insp-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'inspector overflow '+width)
+    }
+    await page.setViewportSize({width:1440,height:900})
+    await button('媒體庫').click()
+    for (const title of ['base_00', 'b0_speed_125x_60fps']) {
+      await page.getByLabel('選取 '+title,{exact:true}).check()
+    }
+    await button('批次比對').click()
+    await page.getByRole('tab',{name:'網址'}).click()
+    await loc('.form-row textarea').fill('http://127.0.0.1:'+origin.address().port+'/excerpt.mp4')
+    await loc('.form-row button').click()
+    await loc('.tgt-row').nth(2).waitFor()
+    await button(/開始比對/).click()
+    await loc('.failed-panel').waitFor({timeout:60000})
+    await loc('.job-summary').getByText(/部分/).waitFor()
+    await capture('partial')
+    available = true
+    await button(/重試失敗/).click()
+    await complete()
+    assert.equal(await loc('.result-row').count(),3)
+    await loc('.result-row').filter({hasText:'excerpt'}).first().click()
+    await play()
+    console.log('Batch, HTTP failure, retry, media selection, review, CSV, history OK')
+    await button('新增比對').click()
+    await page.getByRole('tab',{name:'本機路徑'}).click()
+    await loc('.form-row input').fill(path.join(root,'base'))
+    await loc('.form-row button').click()
+    await loc('.tgt-row').nth(7).waitFor()
+    await button(/開始比對/).click()
+    await button(/停止任務/).click()
+    await button(/繼續任務/).waitFor()
+    for(let i=0; i<20 && await button(/繼續任務/).isVisible(); i++){
+      await page.waitForTimeout(600)
+      await button(/繼續任務/).click()
+      await page.waitForTimeout(200)
+    }
+    await complete()
+    assert.match(await loc('.job-summary').innerText(),/28 \/ 28/)
+    console.log('Directory import, cancellation and resume, 28/28 OK')
+    assert.deepEqual(errors,[])
+  } catch(e) {
+    await capture('failure')
+    console.error((await loc('body').innerText()).slice(0,470))
+    throw e
+  } finally {
+    origin.close()
+    await browser.close()
+  }
+}
+
+run().catch(e=>{console.error(e);process.exitCode=1})

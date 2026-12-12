@@ -1,27 +1,31 @@
-# Video Similarity Studio V4.1 — 統一多模態影片相似度比對與去重系統
+# Video Similarity Studio 4.2
 
-Video Similarity Studio V4.1 是一套面向桌面端工作流程的統一多模態影片相似度比對與重複偵測系統。系統預設對每組配對**完整執行視覺、音訊與文本三模態分析**（已移除舊版 Fast / Smart / Full 手動模式切換），結合 **DINOv2-Small + Spatial Chamfer + Smith-Waterman 局部時間對齊**、**24-band 聲學差分指紋 + ±2 半音變調容忍 Chroma FFT** 與 **官方字幕 / Faster-Whisper + 4-Way 文本關聯與時間定位**，並提供 SQLite WAL 持久化、Windows DPAPI 加密憑證庫與 Vue 3 + TypeScript 專業桌面工作台。
+以參考影片找出相同片段，或對一批影片做兩兩比對。支援本機上傳、檔案路徑、資料夾、YouTube、Bilibili 與影片直連。可在雙播放器逐段檢查證據、註記審核結論，再匯出 CSV 或 JSON。
 
-## V4.1 Champion 核心架構
+## 資料流
 
-- **視覺模態**：`facebook/dinov2-small`（CUDA FP16 批次推論）+ 一致性黑邊自動裁切 + 雙向運動濾波 + Symmetric Spatial Chamfer 重排 + Smith-Waterman 局部時間對齊（支援 0.5×–2.0× 變速與多段不連續定位）。
-- **音訊模態**：24-band 零均值聲學能量差分指紋（10 Hz FFT 互相關 + 0.75×/1.25×/1.50× 多倍速 + Block-Pooled Smith-Waterman 備援）搭配 **Stage B ±2 半音變調容忍 Chroma FFT**。
-- **文本模態**：優先擷取本地 `.vtt/.srt` 或平台官方字幕（含 `subtitle_lang` + `subtitle_text` SHA-1 快取隔離），無字幕時使用記憶體內 `Faster-Whisper BatchedInferencePipeline (small, int8_float16, vad_filter=True)` + `paraphrase-multilingual-mpnet-base-v2`（FP16）。區分 `verbatim_overlap`、`cross_lingual_match`、`semantic_similar`（不誤判為重複）與 `unrelated`，並採拉丁語系 Word 3-gram / CJK Char 4-gram 與時間戳 Cue 視窗對齊。
-- **工程防護**：`VSS_DATA_DIR` 測試環境隔離、原子化 `.npz` 快取寫入與同鍵執行緒鎖、協作式任務與 FFmpeg 子程序取消、啟動自動恢復中斷任務（`recover_stale_jobs`）、單模態失敗隔離（`score=null`、`status="error"`）。
+1. Vue 工作台提交媒體與比對設定。FastAPI 的 `MediaService` 處理來源、縮圖與串流，相同來源的下載會依序執行。使用本機路徑匯入可同時讀入同名 VTT 或 SRT，瀏覽器單獨上傳影片無法讀到旁邊的字幕。
+2. `JobManager` 排程擷取與配對，`JobEvents` 透過 SSE 傳送進度。SQLite WAL 保存任務、配對與審核。取消後或啟動時發現中斷的任務可手動接續，略過已儲存的配對。
+3. `core/pipeline.py` 每支影片擷取一份特徵，按完整內容雜湊、字幕、模型、取樣與版本快取。每組都走視覺、音訊及文本分析。缺音軌、語音不足和模型失敗在各模態分開標示。
+4. 視覺使用 DINOv2-S、分塊空間比對和局部時間對齊。音訊以 32 頻帶差分指紋搭配 Chroma 比對變速或變調。文本優先採字幕，否則以 Faster-Whisper 轉錄，結合字詞重合、多語 MPNet 與時間順序判斷。
+5. `core/fusion.py` 整合各模態證據，保留個別時間軸。預設門檻 60%，分數用於排序與篩查，並非重複機率。
 
-## 回歸基準與驗證指標（Champion `4.1.0` / `v4.1`）
+## 資料與驗證
 
-- **`dev_v5`（365 組，119 聚類）**：Overall Accuracy **92.60%**、F1 **0.9476**、FPR **12.15%**、Visual TS-Verified IoU **0.9303**、Text Accuracy **100.00% (8/8)**。
-- **`holdout_v3` 回歸集（31 組）**：Overall Accuracy **100.00%**、F1 **1.0000**、Visual IoU **0.9382**、Audio IoU **0.8667**、Text IoU **0.7955**。
-- **已知限制**：早期 FIVR-200K / VCSL YouTube 來源多數已下架或受限；同場景極端跨視角（`fivr_CS`）仍有部分誤判；無字幕影片依賴 Whisper 語音品質。
+資料預設放在 `.local_data`，可用 `VSS_DATA_DIR` 指向獨立目錄。4.2 會重建特徵快取。重新匯入 4.1 本機媒體時，僅在舊檔可讀且完整雜湊相同時沿用原 ID。首次使用模型需要下載權重。
+
+- [配對驗證結果與限制](benchmarks/RESULTS.md)
+- [瀏覽器工作流程測試](frontend/README.md)
+- [API 整合指南](FRONTEND_API_GUIDE.md)
 
 ## 系統需求、安裝與啟動
 
 - **環境需求**：Windows 10/11、Python 3.10+、Node.js 20+、FFmpeg 7.0+、NVIDIA CUDA（建議，無 GPU 可自動回退 CPU）。
 - **安裝依賴**：
   ```bash
-  pip install -r requirements.txt
-  cd frontend && npm install
+  python -m venv .venv
+  .venv/Scripts/python.exe -m pip install -r requirements.txt
+  npm --prefix frontend ci
   ```
 - **一鍵啟動（後端 `:8000` + 前端 `:5173`）**：
   ```bash
@@ -30,12 +34,12 @@ Video Similarity Studio V4.1 是一套面向桌面端工作流程的統一多模
 - **統一多模態 CLI**：
   ```bash
   # 1 對多比對
-  python -m cli.main --ref video_a.mp4 --comp video_b.mp4 https://youtu.be/...
+  .venv/Scripts/python.exe -m cli.main --ref video_a.mp4 --comp video_b.mp4 https://youtu.be/...
 
   # N×N 批次去重並輸出 JSON
-  python -m cli.main --comp a.mp4 b.mp4 c.mp4 --all-pairs --json
+  .venv/Scripts/python.exe -m cli.main --comp a.mp4 b.mp4 c.mp4 --all-pairs --json
   ```
 - **執行自動化測試**：
   ```bash
-  pytest -v
+  .venv/Scripts/python.exe -m pytest -v
   ```

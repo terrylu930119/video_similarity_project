@@ -27,8 +27,8 @@ def test_api_health_settings_and_telemetry():
     with TestClient(app) as client:
         h = client.get("/api/health").json()
         assert h["ok"] is True
-        assert h["version"] == "4.1.0"
-        assert h["pipeline_version"] == "v4.1"
+        assert h["version"] == "4.2.0"
+        assert h["pipeline_version"] == "v4.2"
         st = client.get("/api/settings").json()["settings"]
         assert "resolution" in st
         patched = client.patch("/api/settings", json={"resolution": "720p"}).json()["settings"]
@@ -116,5 +116,5 @@ def test_api_media_job_review_and_export():
 
         h = client.get("/api/health")
         assert h.status_code == 200
-        assert h.json()["version"] == "4.1.0"
-        assert h.json()["pipeline_version"] == "v4.1"
+        assert h.json()["version"] == "4.2.0"
+        assert h.json()["pipeline_version"] == "v4.2"

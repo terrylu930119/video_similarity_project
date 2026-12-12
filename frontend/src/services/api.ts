@@ -18,7 +18,7 @@ const http = axios.create({
 
 export const api = {
   // Media
-  listMedia: (params?: { source_type?: string; q?: string; sort_by?: string }) =>
+  listMedia: (params?: { source_type?: string; q?: string; sort_by?: string; offset?: number }) =>
     http.get<{ items: MediaItem[] }>('/media', { params }).then((r) => r.data.items),
 
   uploadMedia: (file: File) => {

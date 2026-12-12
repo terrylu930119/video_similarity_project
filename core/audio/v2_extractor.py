@@ -76,16 +76,6 @@ def extract_chroma_features(audio_16k: Optional[np.ndarray]) -> Tuple[np.ndarray
     return chroma, ts
 
 
-def extract_pann_windowed(
-    audio_32k: Optional[np.ndarray],
-    window_sec: float = 2.0,
-    hop_sec: float = 1.0,
-    batch_size: int = 32,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Kept as lightweight stub for cache schema compatibility."""
-    return np.empty((0, 0), dtype=np.float32), np.empty((0,), dtype=np.float32)
-
-
 def _fft_lag_align(
     A: np.ndarray,
     B: np.ndarray,
@@ -152,44 +142,35 @@ def _fft_lag_align(
 
     # Merge short gaps (< 2.0s) inside an active match
     gap_max = max(1, int(round(2.0 * fps_hz)))
+    # Work on runs rather than visiting every sample in Python.
     idx_true = np.flatnonzero(mask)
-    if len(idx_true) > 1:
-        for k in range(len(idx_true) - 1):
-            if idx_true[k + 1] - idx_true[k] <= gap_max + 1:
-                mask[idx_true[k] : idx_true[k + 1]] = True
-
+    groups = np.split(idx_true, np.flatnonzero(np.diff(idx_true) > gap_max + 1) + 1)
     min_frames = max(3, int(round(min_seg_sec * fps_hz)))
     segments: List[MatchedSegment] = []
     matched_frames = 0
-    in_seg = False
-    s_idx = 0
-    for idx in range(L + 1):
-        val = bool(mask[idx]) if idx < L else False
-        if val and not in_seg:
-            in_seg = True
-            s_idx = idx
-        elif not val and in_seg:
-            in_seg = False
-            e_idx = idx - 1
-            if e_idx - s_idx + 1 >= min_frames:
-                matched_frames += e_idx - s_idx + 1
-                r_s = float(ts_a[i0 + s_idx]) if ts_a is not None and len(ts_a) > i0 + s_idx else (i0 + s_idx) / fps_hz
-                r_e = float(ts_a[i0 + e_idx]) if ts_a is not None and len(ts_a) > i0 + e_idx else (i0 + e_idx) / fps_hz
-                t_s = float(ts_b[j0 + s_idx]) if ts_b is not None and len(ts_b) > j0 + s_idx else (j0 + s_idx) / fps_hz
-                t_e = float(ts_b[j0 + e_idx]) if ts_b is not None and len(ts_b) > j0 + e_idx else (j0 + e_idx) / fps_hz
-                dur = max(0.5, r_e - r_s)
-                conf = float(np.clip(np.mean(dots[s_idx : e_idx + 1]), 0.0, 1.0))
-                segments.append(
-                    MatchedSegment(
-                        ref_start=r_s,
-                        ref_end=r_e,
-                        target_start=t_s,
-                        target_end=t_e,
-                        duration=dur,
-                        confidence=conf,
-                        speed_ratio=1.0,
-                    )
+    for group in groups:
+        if not group.size:
+            continue
+        s_idx, e_idx = int(group[0]), int(group[-1])
+        if e_idx - s_idx + 1 >= min_frames:
+            matched_frames += e_idx - s_idx + 1
+            r_s = float(ts_a[i0 + s_idx]) if ts_a is not None and len(ts_a) > i0 + s_idx else (i0 + s_idx) / fps_hz
+            r_e = float(ts_a[i0 + e_idx]) if ts_a is not None and len(ts_a) > i0 + e_idx else (i0 + e_idx) / fps_hz
+            t_s = float(ts_b[j0 + s_idx]) if ts_b is not None and len(ts_b) > j0 + s_idx else (j0 + s_idx) / fps_hz
+            t_e = float(ts_b[j0 + e_idx]) if ts_b is not None and len(ts_b) > j0 + e_idx else (j0 + e_idx) / fps_hz
+            dur = max(0.5, r_e - r_s)
+            conf = float(np.clip(np.mean(dots[s_idx : e_idx + 1]), 0.0, 1.0))
+            segments.append(
+                MatchedSegment(
+                    ref_start=r_s,
+                    ref_end=r_e,
+                    target_start=t_s,
+                    target_end=t_e,
+                    duration=dur,
+                    confidence=conf,
+                    speed_ratio=dur / max(0.5, t_e - t_s),
                 )
+            )
 
     segments.sort(key=lambda s: s.duration * s.confidence, reverse=True)
     segments = segments[:5]

@@ -52,6 +52,22 @@ const audioFrom = ref<Track>('ref')
 const syncLock = ref(true)
 
 let playOffset = 0
+const linkedRate = ref(1)
+const playbackError = ref('')
+
+function linkAt(refSeconds: number, targetSeconds: number) {
+  const segment = segments.value.find(s =>
+    refSeconds >= s.ref_start - 0.05 && refSeconds <= s.ref_end + 0.05 &&
+    targetSeconds >= s.target_start - 0.05 && targetSeconds <= s.target_end + 0.05
+  )
+  const rate = segment ? (segment.target_end - segment.target_start) /
+    Math.max(0.001, segment.ref_end - segment.ref_start) : 1
+  linkedRate.value = syncLock.value && rate >= 0.25 && rate <= 4 ? rate : 1
+  playOffset = targetSeconds - refSeconds * linkedRate.value
+  if (tgtEl.value) tgtEl.value.playbackRate = linkedRate.value
+}
+
+watch(syncLock, () => linkAt(refTime.value, tgtTime.value))
 let pendingStart: StudioTimes | null = props.startAt
 const initialSeekDone: Record<Track, boolean> = { ref: false, tgt: false }
 
@@ -102,15 +118,19 @@ function setTime(tr: Track, v: number) {
 
 /* ---------- rAF sampling loop (smooth playheads + drift correction) ---------- */
 let raf = 0
+function onEnded(tr: Track) {
+  setPlaying(tr, false)
+  if (syncLock.value) pauseBoth()
+}
 function sample() {
   const r = refEl.value
   const g = tgtEl.value
   if (r) refTime.value = r.currentTime
   if (g) tgtTime.value = g.currentTime
   if (syncLock.value && r && g && !r.paused && !g.paused && !r.seeking && !g.seeking) {
-    const expected = r.currentTime + playOffset
+    const expected = r.currentTime * linkedRate.value + playOffset
     const gd = Number.isFinite(g.duration) ? g.duration : Number.POSITIVE_INFINITY
-    if (expected >= 0 && expected < gd && Math.abs(g.currentTime - expected) > 0.25) {
+    if (expected >= 0 && expected < gd && Math.abs(g.currentTime - expected) > 0.12) {
       g.currentTime = expected
     }
   }
@@ -128,13 +148,18 @@ function ensureLoop() {
 function playTrack(tr: Track) {
   el(tr)
     ?.play()
-    .catch(() => {})
+    .catch((error) => {
+      if (error.name === 'AbortError') return
+      playbackError.value = '無法播放，請檢查影片格式或重新載入。'
+      if (syncLock.value) pauseBoth()
+    })
 }
 function pauseTrack(tr: Track) {
   el(tr)?.pause()
 }
 function playBoth() {
-  playOffset = tgtTime.value - refTime.value
+  playbackError.value = ''
+  linkAt(refTime.value, tgtTime.value)
   playTrack('ref')
   playTrack('tgt')
 }
@@ -160,25 +185,23 @@ function onStageClick(tr: Track) {
 }
 
 function step(delta: number) {
-  setTime('ref', refTime.value + delta)
-  setTime('tgt', tgtTime.value + delta)
-  playOffset = tgtTime.value - refTime.value
+  if (syncLock.value) seekTrack('ref', refTime.value + delta)
+  else {
+    setTime('ref', refTime.value + delta)
+    setTime('tgt', tgtTime.value + delta)
+  }
 }
 
 function seekTrack(tr: Track, time: number) {
-  if (syncLock.value) {
-    const offset = tgtTime.value - refTime.value
-    if (tr === 'ref') {
-      setTime('ref', time)
-      setTime('tgt', time + offset)
-    } else {
-      setTime('tgt', time)
-      setTime('ref', time - offset)
-    }
-    playOffset = offset
-  } else {
-    setTime(tr, time)
-  }
+  if (!syncLock.value) return setTime(tr, time)
+  const seg = segments.value.find(s => tr === 'ref'
+    ? time >= s.ref_start && time <= s.ref_end
+    : time >= s.target_start && time <= s.target_end)
+  if (seg) linkAt(seg.ref_start, seg.target_start)
+  else linkAt(refTime.value, tgtTime.value)
+  const refSeconds = tr === 'ref' ? time : (time - playOffset) / linkedRate.value
+  setTime('ref', refSeconds)
+  setTime('tgt', refSeconds * linkedRate.value + playOffset)
 }
 
 function seekSegment(i: number) {
@@ -186,7 +209,7 @@ function seekSegment(i: number) {
   if (!s) return
   setTime('ref', s.ref_start)
   setTime('tgt', s.target_start)
-  playOffset = s.target_start - s.ref_start
+  linkAt(s.ref_start, s.target_start)
 }
 
 function jumpSegment(dir: 1 | -1) {
@@ -203,6 +226,7 @@ function jumpSegment(dir: 1 | -1) {
 }
 
 function seekTo(times: StudioTimes) {
+  linkAt(times.ref, times.tgt)
   setTime('ref', times.ref)
   setTime('tgt', times.tgt)
 }
@@ -232,6 +256,7 @@ function onLoadedMeta(tr: Track) {
     // Land both viewers on the first matched segment so reviewers see the overlap immediately.
     const s = segments.value[sortedSegIdx.value[0]]
     setTime(tr, tr === 'ref' ? s.ref_start : s.target_start)
+    linkAt(s.ref_start, s.target_start)
   }
 }
 function setState(tr: Track, st: LoadState) {
@@ -272,6 +297,8 @@ watch(
     initialSeekDone.ref = false
     initialSeekDone.tgt = false
     pendingStart = null
+    linkedRate.value = 1
+    playbackError.value = ''
     hover.value = null
   }
 )
@@ -343,7 +370,7 @@ const hoverSeg = computed(() => (hover.value && hover.value.seg >= 0 ? segments.
 
 /* ---------- Hotkeys ---------- */
 function onKey(e: KeyboardEvent) {
-  if (!props.hotkeys) return
+  if (!props.hotkeys || (e.key === ' ' && (e.target as HTMLElement)?.tagName === 'BUTTON')) return
   const target = e.target as HTMLElement | null
   const tag = target?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
@@ -416,7 +443,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
             @error="setState('ref', 'error')"
             @play="setPlaying('ref', true)"
             @pause="setPlaying('ref', false)"
-            @ended="setPlaying('ref', false)"
+            @ended="onEnded('ref')"
             @timeupdate="onTimeUpdate('ref')"
             @seeked="onTimeUpdate('ref')"
           />
@@ -452,7 +479,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
             @error="setState('tgt', 'error')"
             @play="setPlaying('tgt', true)"
             @pause="setPlaying('tgt', false)"
-            @ended="setPlaying('tgt', false)"
+            @ended="onEnded('tgt')"
             @timeupdate="onTimeUpdate('tgt')"
             @seeked="onTimeUpdate('tgt')"
           />
@@ -468,6 +495,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
     </div>
 
     <!-- Unified transport bar -->
+    <div v-if="playbackError" role="alert">{{ playbackError }}</div>
     <div class="transport">
       <div class="tp-group">
         <button class="icon-btn" title="上一個重合片段 ( [ )" :disabled="!segments.length" @click="jumpSegment(-1)">
@@ -529,6 +557,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
     <div class="timeline">
       <div class="tl-head">
         <span class="section-label">重合時間軸</span>
+        <span v-if="syncLock && linkedRate !== 1" class="mono">目標 {{ linkedRate.toFixed(2) }}×</span>
         <span class="tl-hint">
           <template v-if="segments.length">{{ segments.length }} 段重合 · 點擊片段兩軌同步跳轉</template>
           <template v-else>未偵測到重合片段</template>
@@ -907,7 +936,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 
 .tl-grid {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
+  grid-template-columns: 96px minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -917,6 +946,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 }
 
 .tl-label {
+  white-space: nowrap;
   height: 22px;
   display: flex;
   align-items: center;
@@ -1101,6 +1131,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 
 .v-theater .lane,
 .v-theater .tl-label {
+  white-space: nowrap;
   height: 28px;
 }
 
@@ -1120,5 +1151,12 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 
 .v-theater .seg-num {
   font-size: 10.5px;
+}
+.transport, .tl-head { flex-wrap: wrap; height: auto; gap: 8px; }
+@media (max-width: 600px) {
+  .tl-hint, .tl-dur, .tc-tot { display:none; }
+  .tp-group { gap:4px; }
+  .tp-right { width:100%; justify-content:center; }
+  .tl-grid { grid-template-columns: 48px minmax(0,1fr); }
 }
 </style>

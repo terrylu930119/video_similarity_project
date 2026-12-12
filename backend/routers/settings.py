@@ -25,7 +25,7 @@ def get_settings():
 
 @router.patch("/settings")
 def patch_settings(req: SettingsPatchReq):
-    patch = {k: v for k, v in req.model_dump().items() if v is not None}
+    patch = {k: v for k, v in req.model_dump(exclude_unset=True).items() if v is not None or k == "sample_fps"}
     return {"settings": db.update_settings(patch)}
 
 

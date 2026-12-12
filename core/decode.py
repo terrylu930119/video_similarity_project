@@ -62,7 +62,7 @@ def choose_sample_fps(duration: float, max_frames: int = 600) -> float:
         fps = 0.25
     if duration * fps > max_frames:
         fps = max_frames / duration
-    return max(0.1, fps)
+    return fps
 
 
 def compute_motion_features(frames: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -228,7 +228,7 @@ def _decode_video_frames_pyav(
 ) -> Tuple[np.ndarray, np.ndarray, float]:
     frames_list: List[np.ndarray] = []
     ts_list: List[float] = []
-    step = 1.0 / max(0.05, sample_fps)
+    step = 1.0 / max(1e-8, sample_fps)
     next_t = 0.0
     last_t = 0.0
 
@@ -326,15 +326,22 @@ def _decode_audio_ffmpeg(
         while proc.poll() is None:
             if cancel_ev is not None and cancel_ev.is_set():
                 proc.kill()
-                proc.wait(timeout=2.0)
+                proc.communicate()
                 raise JobCanceledError("FFmpeg 音訊解碼已取消")
             if time.monotonic() > deadline:
                 proc.kill()
-                proc.wait(timeout=2.0)
+                proc.communicate()
                 logger.warning(f"FFmpeg audio decode timed out ({timeout_sec}s): {video_path}")
                 return None
-            time.sleep(0.15)
-        stdout, _ = proc.communicate(timeout=2.0)
+            # Drain both pipes while FFmpeg is running. Waiting for exit first
+            # deadlocks as soon as the raw audio exceeds the OS pipe buffer.
+            try:
+                stdout, _ = proc.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            stdout, _ = proc.communicate()
         if proc.returncode != 0 or not stdout:
             return None
         audio = np.frombuffer(stdout, dtype=np.float32).copy()
@@ -344,6 +351,7 @@ def _decode_audio_ffmpeg(
     except Exception:
         if proc is not None and proc.poll() is None:
             proc.kill()
+            proc.communicate()
         return None
 
 
@@ -372,9 +380,13 @@ def decode_media(
     info = probe_video(video_path)
     fps_to_use = sample_fps if sample_fps is not None else choose_sample_fps(info.duration, max_frames=max_frames)
 
+    if info.duration > 0:
+        fps_to_use = min(fps_to_use, max_frames / info.duration)
     frames, timestamps, last_t = _decode_video_frames_pyav(
         video_path, sample_fps=fps_to_use, max_side=max_side, max_frames=max_frames, cancel_ev=cancel_ev
     )
+    if not len(frames):
+        raise ValueError("影片沒有可解碼的影格")
     if info.duration <= 0.0 and last_t > 0.0:
         info.duration = last_t
 

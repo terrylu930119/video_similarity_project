@@ -19,5 +19,5 @@
 
   --sidebar-width: 216px;
   --topbar-height: 48px;
-  --inspector-width: clamp(440px, 41%, 620px);
+  --inspector-width: clamp(510px, 52%, 900px);
 }
