@@ -10,7 +10,7 @@ async function refreshTelemetry() {
   try {
     telemetry.value = await api.getTelemetry()
   } catch {
-    // ignore transient poll errors
+    telemetry.value = null
   }
 }
 

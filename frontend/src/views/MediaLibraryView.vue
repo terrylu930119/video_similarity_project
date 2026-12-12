@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { FileVideo, FolderOpen, Play, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-vue-next'
+import { FolderOpen, Play, Link2, RefreshCw, Search, Trash2, Upload, Film, Plus } from 'lucide-vue-next'
 import { useWorkspace } from '@/composables/useWorkspace'
+import StudioDialog from '@/components/StudioDialog.vue'
+import ImportDialog from '@/components/ImportDialog.vue'
+import MediaThumb from '@/components/MediaThumb.vue'
+import { useIntake } from '@/composables/useIntake'
 import { api } from '@/services/api'
 import type { MediaItem } from '@/types/api'
 import { formatDuration, sourceTypeLabel } from '@/utils/format'
@@ -12,16 +16,24 @@ const loading = ref(false)
 const sourceFilter = ref('all')
 const sortBy = ref<'updated_at' | 'title' | 'duration'>('updated_at')
 const searchQ = ref('')
-const pathInput = ref('')
-const urlInput = ref('')
-const statusMsg = ref<string | null>(null)
-const errorMsg = ref<string | null>(null)
+const { busy, notice, error, kind, picker, reset, run, onChange, open, closeImport } = useIntake(() => loadMedia())
+const removing = ref<MediaItem>()
+const previewError = ref(false)
+const loadError = ref('')
 const dragging = ref(false)
 const previewItem = ref<MediaItem | null>(null)
-const uploadEl = ref<HTMLInputElement | null>(null)
+watch(previewItem, () => {
+  previewError.value = false
+})
 
 let request = 0
 const selected = ref<MediaItem[]>([])
+function toggle(media: MediaItem) {
+  if (selected.value.some((m) => m.id === media.id))
+    selected.value = selected.value.filter((m) => m.id !== media.id)
+  else selected.value.push(media)
+}
+
 function compareSelected() {
   ws.openBuilder('new')
   ws.jobMode.value = 'all_pairs'
@@ -32,9 +44,10 @@ const more = ref(false)
 async function loadMedia(append = false) {
   const id = ++request
   loading.value = true
+  loadError.value = ''
   try {
     const page = await api.listMedia({
-      source_type: sourceFilter.value,
+      source_type: sourceFilter.value === 'all' ? undefined : sourceFilter.value,
       offset: append ? items.value.length : 0,
       q: searchQ.value.trim() || undefined,
       sort_by: sortBy.value,
@@ -45,7 +58,7 @@ async function loadMedia(append = false) {
     }
   } catch (e: any) {
     if (id !== request) return
-    errorMsg.value = e?.response?.data?.detail || '載入媒體庫失敗'
+    loadError.value = e?.response?.data?.detail || '載入媒體庫失敗'
   } finally {
     if (id === request) loading.value = false
   }
@@ -57,78 +70,21 @@ watch([sourceFilter, sortBy, searchQ], (_, __, cleanup) => {
 })
 onMounted(() => loadMedia())
 
-async function importLocal() {
-  const v = pathInput.value.trim()
-  if (!v) return
-  statusMsg.value = null
-  errorMsg.value = null
-  try {
-    const isDir = !/\.[a-zA-Z0-9]{2,5}$/.test(v)
-    const res = await api.importLocal(isDir ? { directory: v } : { paths: [v] })
-    statusMsg.value = `已匯入 ${res.imported.length} 項${res.errors.length ? `，${res.errors.length} 項失敗` : ''}`
-    if (res.errors.length) {
-      errorMsg.value = res.errors.map((er) => `${er.source}: ${er.error}`).join('；')
-    }
-    pathInput.value = ''
-    await loadMedia()
-  } catch (e: any) {
-    errorMsg.value = e?.response?.data?.detail || '本機匯入失敗'
-  }
-}
-
-async function importUrls() {
-  const urls = urlInput.value.split(/[\n,\s]+/g).map((s) => s.trim()).filter(Boolean)
-  if (!urls.length) return
-  statusMsg.value = null
-  errorMsg.value = null
-  try {
-    const res = await api.importUrls(urls, true)
-    statusMsg.value = `已匯入 ${res.imported.length} 個網址${res.errors.length ? `，${res.errors.length} 個失敗` : ''}`
-    if (res.errors.length) {
-      errorMsg.value = res.errors.map((er) => `${er.source}: ${er.error}`).join('；')
-    }
-    urlInput.value = ''
-    await loadMedia()
-  } catch (e: any) {
-    errorMsg.value = e?.response?.data?.detail || '網址匯入失敗'
-  }
-}
-
-async function handleUpload(files: FileList | null) {
-  if (!files?.length) return
-  statusMsg.value = null
-  errorMsg.value = null
-  let ok = 0
-  const errs: string[] = []
-  for (const f of Array.from(files)) {
-    try {
-      await api.uploadMedia(f)
-      ok += 1
-    } catch (e: any) {
-      errs.push(`${f.name}: ${e?.response?.data?.detail || '上傳失敗或檔案損壞'}`)
-    }
-  }
-  statusMsg.value = ok ? `已上傳 ${ok} 支影片` : null
-  if (errs.length) errorMsg.value = errs.join('；')
-  await loadMedia()
-}
-
 function onDropFiles(e: DragEvent) {
   dragging.value = false
-  if (e.dataTransfer?.files?.length) {
-    handleUpload(e.dataTransfer.files)
-  }
+  if (e.dataTransfer?.files.length) run(Array.from(e.dataTransfer.files))
 }
 
 async function removeItem(id: string) {
-  if (!window.confirm('要從媒體庫移除嗎？原始檔會保留，過去的比對紀錄將無法播放這支影片。')) return
+  removing.value = undefined
+  reset()
   try {
     await api.deleteMedia(id)
   } catch {
-    errorMsg.value = '移除失敗，請稍後再試。'
+    error.value = '移除失敗，請稍後再試。'
     return
   }
-  selected.value = selected.value.filter(m => m.id !== id)
+  selected.value = selected.value.filter((m) => m.id !== id)
   if (ws.refMedia.value?.id === id) ws.refMedia.value = null
   ws.removeTargetMedia(id)
   if (previewItem.value?.id === id) previewItem.value = null
@@ -143,384 +99,268 @@ function setAsRef(m: MediaItem) {
 }
 
 function addAsTarget(m: MediaItem) {
-  ws.builderOpen.value = true
   if (ws.refMedia.value?.id === m.id) {
-    statusMsg.value = '此影片已是參考影片'
+    notice.value = '此影片已是參考影片'
     return
   }
+  ws.builderOpen.value = true
+  ws.jobMode.value = 'one_to_many'
   ws.addTargetMedia(m)
-  statusMsg.value = `已加入目標：${m.title}`
+  notice.value = `已加入目標：${m.title}`
 }
+
+function clearFilters() {
+  searchQ.value = ''
+  sourceFilter.value = 'all'
+}
+
 </script>
 
 <template>
   <div
-    class="view-page"
-    :class="{ 'drag-active': dragging }"
+    class="page library"
+    :class="{ dragging }"
     @dragover.prevent="dragging = true"
-    @dragleave.prevent="dragging = false"
+    @dragleave.self="dragging = false"
     @drop.prevent="onDropFiles"
   >
-    <header class="view-header">
+    <header class="page-head">
       <div>
-        <h2>媒體庫</h2>
-        <p>集中管理本機匯入、上傳與網站影片素材，可直接指派為比對參考或目標。</p>
+        <h1>媒體庫</h1>
+        <p>預覽影片、指定比對角色，或勾選多支影片進行批次比對。</p>
       </div>
-      <div class="header-actions">
-        <input ref="uploadEl" type="file" accept="video/*" multiple hidden @change="(e) => handleUpload((e.target as HTMLInputElement).files)" />
-        <button class="btn" @click="uploadEl?.click()"><Upload :size="13" /> 上傳影片</button>
-        <button class="btn btn-ghost" @click="loadMedia()"><RefreshCw :size="13" /> 重新整理</button>
+      <div class="actions">
+        <input ref="picker" type="file" accept="video/*" multiple hidden @change="onChange" />
+        <button class="btn btn-ghost" :disabled="!!busy" @click="open('local')">
+          <FolderOpen :size="16" />本機路徑
+        </button>
+        <button class="btn btn-ghost" :disabled="!!busy" @click="open('url')"><Link2 :size="16" />貼上網址</button>
+        <button class="btn btn-primary" :disabled="!!busy" @click="picker?.click()">
+          <Upload :size="16" />上傳影片
+        </button>
       </div>
     </header>
-
-    <div class="import-bar">
-      <div class="import-box">
-        <FolderOpen :size="14" />
-        <input v-model="pathInput" class="input" placeholder="本機影片或資料夾路徑..." @keydown.enter="importLocal" />
-        <button class="btn btn-sm" @click="importLocal">匯入本機</button>
-      </div>
-      <div class="import-box">
-        <Plus :size="14" />
-        <input v-model="urlInput" class="input" placeholder="貼上 YouTube / Bilibili 網址..." @keydown.enter="importUrls" />
-        <button class="btn btn-sm" @click="importUrls">加入網址</button>
-      </div>
-    </div>
-
-    <div v-if="statusMsg" class="info-note">{{ statusMsg }}</div>
-    <div v-if="errorMsg" class="error-note">{{ errorMsg }}</div>
-
     <div class="toolbar">
-      <div class="search-wrap">
-        <Search :size="13" />
-        <input v-model="searchQ" class="search-input" placeholder="搜尋標題或來源..." />
-      </div>
-      <div class="tab-pills">
-        <select v-model="sortBy" class="select select-sm">
+      <label class="search"
+        ><Search :size="16" /><input v-model="searchQ" type="search" class="input" placeholder="搜尋標題或來源"
+      /></label>
+      <div class="actions">
+        <select class="select" v-model="sourceFilter" aria-label="來源">
+          <option value="all">全部來源</option>
+          <option v-for="source in ['local', 'youtube', 'bilibili', 'generic']" :key="source" :value="source">
+            {{ sourceTypeLabel(source) }}
+          </option>
+        </select>
+        <select class="select" v-model="sortBy" aria-label="排序">
           <option value="updated_at">最新匯入</option>
           <option value="title">依名稱排序</option>
           <option value="duration">依片長排序</option>
         </select>
-        <button v-for="t in ['all', 'local', 'youtube', 'bilibili','generic']" :key="t" class="btn btn-sm" :class="{ 'btn-primary': sourceFilter === t }" @click="sourceFilter = t">
-          {{ t === 'all' ? '全部' : sourceTypeLabel(t) }}
+        <button class="icon-btn" title="重新整理" @click="loadMedia()"><RefreshCw :size="17" /></button>
+      </div>
+    </div>
+    <div
+      v-if="loadError || (!kind && (busy || notice || error))"
+      class="feedback"
+      :role="error || loadError ? 'alert' : 'status'"
+    >
+      {{ loadError || busy || [notice, error].filter(Boolean).join(' · ') }}
+      <button v-if="loadError" class="btn btn-sm" @click="loadMedia()">重試</button>
+    </div>
+    <div v-if="selected.length" class="section-head batch-tools">
+      <strong>已選取 {{ selected.length }} 支</strong>
+      <div class="actions">
+        <button class="btn btn-ghost btn-sm" @click="selected = []">取消選取</button>
+        <button class="btn btn-primary btn-sm" :disabled="selected.length < 2" @click="compareSelected">
+          批次比對
         </button>
       </div>
     </div>
-
-    <div v-if="selected.length" class="batch-tools">
-      已選 {{ selected.length }} 支
-      <button class="btn btn-sm" @click="selected = []">取消選取</button>
-      <button class="btn btn-primary" :disabled="selected.length < 2" @click="compareSelected">批次比對</button>
+    <div v-if="loading && !items.length" class="empty-state" role="status"><i class="spinner" />載入媒體庫中…</div>
+    <div v-else-if="!items.length && !loadError" class="empty-state">
+      <Film :size="42" />
+      <h2>{{ searchQ || sourceFilter !== 'all' ? '沒有符合條件的影片' : '還沒有影片' }}</h2>
+      <button
+        v-if="searchQ || sourceFilter !== 'all'"
+        class="btn"
+        @click="clearFilters"
+      >
+        清除篩選
+      </button>
+      <p v-else>拖入影片，或從本機資料夾及網址加入素材。</p>
     </div>
-    <div class="media-grid">
-      <div v-if="loading && !items.length" class="empty-msg">載入媒體庫中...</div>
-      <div v-else-if="!items.length" class="empty-msg">媒體庫尚無影片，請拖曳影片至此或從上方匯入本機資料夾／網址。</div>
-
-      <div v-for="m in items" :key="m.id" class="media-card">
-        <div class="thumb-wrap" @click="m.file_path && (previewItem = m)">
-          <img v-if="m.thumbnail_path" :src="api.thumbnailUrl(m.id)" loading="lazy" alt="" />
-          <div v-else class="thumb-placeholder"><FileVideo :size="24" /></div>
-          <span class="src-badge">{{ sourceTypeLabel(m.source_type) }}</span>
-          <span v-if="m.duration" class="dur-badge mono">{{ formatDuration(m.duration) }}</span>
-          <button v-if="m.file_path" class="preview-play" title="預覽影片" @click.stop="previewItem = m"><Play :size="14" /></button>
+    <div v-else class="media-grid" :aria-busy="loading">
+      <article v-for="m in items" :key="m.id">
+        <button class="preview" :disabled="!m.file_path" :aria-label="'預覽 ' + m.title" @click="previewItem = m">
+          <MediaThumb :media-id="m.id" :icon-size="32" />
+          <Play class="play" :size="36" />
+          <span>{{ m.duration ? formatDuration(m.duration) : '待下載' }}</span>
+        </button>
+        <label class="inline">
+          <input
+            type="checkbox"
+            :checked="selected.some((i) => i.id === m.id)"
+            :aria-label="'選取 ' + m.title"
+            @change="toggle(m)"
+          />
+          <strong class="truncate" :title="m.title">{{ m.title }}</strong>
+        </label>
+        <p>
+          {{ sourceTypeLabel(m.source_type) }}
+          <template v-if="m.width">· {{ m.width }} × {{ m.height }}</template>
+          <template v-if="m.fps">· {{ +m.fps.toFixed(2) }} fps</template>
+        </p>
+        <div class="inline">
+          <button class="btn btn-sm" @click="setAsRef(m)">設為參考</button>
+          <button
+            class="btn btn-ghost btn-sm"
+            :disabled="ws.showBuilder.value && ws.targetMedias.value.some((t) => t.id === m.id)"
+            @click="addAsTarget(m)"
+          >
+            <Plus :size="14" />{{
+              ws.showBuilder.value && ws.targetMedias.value.some((t) => t.id === m.id) ? '已加入' : '目標'
+            }}
+          </button>
+          <button class="icon-btn" title="從媒體庫移除" @click="removing = m"><Trash2 :size="15" /></button>
         </div>
-        <div class="card-body">
-          <label class="media-check"><input type="checkbox" v-model="selected" :value="m" :aria-label="'選取 ' + m.title" />
-            <span class="card-title" :title="m.title">{{ m.title }}</span></label>
-          <div class="card-meta mono">
-            {{ m.width ? `${m.width}×${m.height}` : '待下載' }}
-          </div>
-          <div class="card-actions">
-            <button class="btn btn-sm" @click="setAsRef(m)">設為參考</button>
-            <button class="btn btn-sm" @click="addAsTarget(m)">+ 目標</button>
-            <button class="btn btn-ghost btn-sm" title="刪除" @click="removeItem(m.id)"><Trash2 :size="13" /></button>
-          </div>
-        </div>
+      </article>
+    </div>
+    <button v-if="more" class="btn more" :disabled="loading" @click="loadMedia(true)">
+      {{ loading ? '載入中…' : '載入更多影片' }}
+    </button>
+    <ImportDialog
+      v-if="kind"
+      :kind="kind"
+      destination="媒體庫"
+      :error="error"
+      :busy="busy"
+      @submit="run"
+      @close="closeImport"
+    />
+    <StudioDialog v-if="previewItem" wide :title="previewItem.title" @close="previewItem = null">
+      <video
+        v-if="!previewError"
+        :src="api.streamUrl(previewItem.id)"
+        controls
+        autoplay
+        playsinline
+        @error="previewError = true"
+      />
+      <p v-else role="alert">此檔案無法預覽，請確認原始影片仍在或瀏覽器支援此格式。</p>
+    </StudioDialog>
+    <StudioDialog v-if="removing" title="從媒體庫移除影片？" @close="removing = undefined">
+      <p class="warning">「{{ removing.title }}」的原始檔會保留，但過去的比對紀錄將無法播放這支影片。</p>
+      <div class="actions">
+        <button class="btn" @click="removing = undefined">取消</button>
+        <button class="btn btn-danger" @click="removeItem(removing.id)">移除影片</button>
       </div>
-    </div>
-
-    <button v-if="more" :disabled="loading" class="btn" @click="loadMedia(true)">載入更多影片</button>
-    <div v-if="previewItem" class="preview-backdrop" @click.self="previewItem = null">
-      <div class="preview-modal">
-        <div class="preview-head">
-          <span class="preview-title">{{ previewItem.title }}</span>
-          <button class="icon-btn" @click="previewItem = null"><X :size="16" /></button>
-        </div>
-        <video class="preview-video" :src="api.streamUrl(previewItem.id)" controls autoplay />
-      </div>
-    </div>
+    </StudioDialog>
   </div>
 </template>
 
 <style scoped>
-.view-page {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 16px 20px;
-  gap: 12px;
-}
-
-.view-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-}
-
-.view-header h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.view-header p {
-  margin: 2px 0 0;
-  font-size: 12.5px;
-  color: var(--text-muted);
-}
-
-.header-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.import-bar {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.import-box {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  color: var(--text-muted);
-}
-
-.info-note {
-  font-size: 12px;
-  color: var(--accent);
-}
-
-.error-note {
-  font-size: 12px;
-  color: var(--status-danger);
-  background: var(--status-danger-soft);
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-}
-
-.view-page.drag-active {
+.dragging {
   outline: 2px dashed var(--accent);
-  outline-offset: -6px;
+  outline-offset: -10px;
+  background: var(--accent-soft);
 }
-
-.preview-play {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transition: opacity 140ms ease;
+.dragging > * {
+  pointer-events: none;
 }
-
-.thumb-wrap:hover .preview-play {
-  opacity: 1;
-}
-
-.preview-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(0, 0, 0, 0.7);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-.preview-modal {
-  width: min(840px, 95vw);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.preview-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.preview-title {
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.preview-video {
-  width: 100%;
-  max-height: 75vh;
-  background: #000;
-}
-
-.toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.search-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 0 8px;
-  height: 28px;
-  width: 260px;
-  color: var(--text-muted);
-}
-
-.search-input {
-  border: none;
-  outline: none;
-  background: transparent;
-  width: 100%;
-  color: var(--text-primary);
-}
-
-.tab-pills {
-  display: flex;
-  gap: 6px;
-}
-
 .media-grid {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  grid-auto-rows: max-content;
-  gap: 12px;
-  align-content: start;
-  padding-bottom: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(234px, 100%), 1fr));
+  gap: 30px 22px;
+  margin-top: 24px;
 }
-
-.empty-msg {
-  grid-column: 1 / -1;
-  padding: 48px;
-  text-align: center;
+article {
+  min-width: 0;
+}
+article label {
+  cursor: pointer;
+  margin-top: 12px;
+  font-size: 15px;
+}
+article p {
   color: var(--text-muted);
+  margin: 5px 0 10px 26px;
+  font-size: var(--small);
 }
-
-.media-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-}
-
-.thumb-wrap {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  flex-shrink: 0;
-  background: var(--bg-app);
-  overflow: hidden;
-}
-
-.thumb-wrap img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.thumb-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-}
-
-.src-badge,
-.dur-badge {
-  position: absolute;
-  bottom: 6px;
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-size: 10.5px;
-  background: rgba(0, 0, 0, 0.72);
-  color: #fff;
-}
-
-.src-badge {
-  left: 6px;
-}
-
-.dur-badge {
-  right: 6px;
-}
-
-.card-body {
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.card-title {
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.card-meta {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.card-actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.card-actions > button:last-child {
+article .icon-btn {
   margin-left: auto;
 }
-.batch-tools, .media-check { display:flex; align-items:center; gap:8px; }
-.media-check { cursor:pointer; }
-.media-check input { accent-color: var(--accent); width:16px; height:16px; flex:none; }
-.media-card:has(:checked) { border-color: var(--track-ref); }
-@media(max-width: 980px) {
-  .view-header, .toolbar, .tab-pills, .header-actions { flex-wrap:wrap; gap:6px; }
-  .import-bar { grid-template-columns:1fr; flex-direction:column; }
-  .view-page { overflow-y:auto; }
-  .media-grid { min-height:260px; }
+article:has(:checked) .preview {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.preview {
+  width: 100%;
+  aspect-ratio: 16/9;
+  position: relative;
+  display: block;
+  border-radius: var(--radius-md);
+}
+.preview .mthumb {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.preview span,
+.play {
+  color: white;
+  position: absolute;
+  background: #111a;
+}
+.preview span {
+  bottom: 8px;
+  right: 8px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.play {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  padding: 8px;
+  opacity: 0;
+  transition: opacity var(--ease-ui);
+}
+.preview:enabled:is(:hover, :focus-visible) .play {
+  opacity: 1;
+}
+.batch-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  border-block: 1px solid var(--border-subtle);
+  padding: 12px;
+}
+.more {
+  display: flex;
+  margin: 24px auto;
+}
+video {
+  width: 100%;
+  min-height: 0;
+  max-height: 70dvh;
+  border-radius: var(--radius-md);
+}
+.warning {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .page-head .actions {
+    gap: 2px;
+  }
+  .page-head .btn {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+  .media-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(202px, 100%), 1fr));
+  }
 }
 </style>

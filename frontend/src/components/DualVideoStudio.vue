@@ -56,19 +56,23 @@ const linkedRate = ref(1)
 const playbackError = ref('')
 
 function linkAt(refSeconds: number, targetSeconds: number) {
-  const segment = segments.value.find(s =>
-    refSeconds >= s.ref_start - 0.05 && refSeconds <= s.ref_end + 0.05 &&
-    targetSeconds >= s.target_start - 0.05 && targetSeconds <= s.target_end + 0.05
+  const segment = segments.value.find(
+    (s) =>
+      refSeconds >= s.ref_start - 0.05 &&
+      refSeconds <= s.ref_end + 0.05 &&
+      targetSeconds >= s.target_start - 0.05 &&
+      targetSeconds <= s.target_end + 0.05
   )
-  const rate = segment ? (segment.target_end - segment.target_start) /
-    Math.max(0.001, segment.ref_end - segment.ref_start) : 1
+  const rate = segment
+    ? (segment.target_end - segment.target_start) / Math.max(0.001, segment.ref_end - segment.ref_start)
+    : 1
   linkedRate.value = syncLock.value && rate >= 0.25 && rate <= 4 ? rate : 1
   playOffset = targetSeconds - refSeconds * linkedRate.value
   if (tgtEl.value) tgtEl.value.playbackRate = linkedRate.value
 }
 
 watch(syncLock, () => linkAt(refTime.value, tgtTime.value))
-let pendingStart: StudioTimes | null = props.startAt
+const pendingStart: StudioTimes | null = props.startAt
 const initialSeekDone: Record<Track, boolean> = { ref: false, tgt: false }
 
 const segments = computed(() => props.segments ?? props.result.matched_segments ?? [])
@@ -194,9 +198,9 @@ function step(delta: number) {
 
 function seekTrack(tr: Track, time: number) {
   if (!syncLock.value) return setTime(tr, time)
-  const seg = segments.value.find(s => tr === 'ref'
-    ? time >= s.ref_start && time <= s.ref_end
-    : time >= s.target_start && time <= s.target_end)
+  const seg = segments.value.find((s) =>
+    tr === 'ref' ? time >= s.ref_start && time <= s.ref_end : time >= s.target_start && time <= s.target_end
+  )
   if (seg) linkAt(seg.ref_start, seg.target_start)
   else linkAt(refTime.value, tgtTime.value)
   const refSeconds = tr === 'ref' ? time : (time - playOffset) / linkedRate.value
@@ -244,7 +248,7 @@ function expand() {
 function onLoadedMeta(tr: Track) {
   const e = el(tr)
   if (!e) return
-  if (e.readyState >= 1) setState(tr, 'ready')
+  if (e.readyState >= 2) setState(tr, 'ready')
   const d = Number.isFinite(e.duration) ? e.duration : 0
   if (tr === 'ref') refDur.value = d
   else tgtDur.value = d
@@ -252,6 +256,7 @@ function onLoadedMeta(tr: Track) {
   initialSeekDone[tr] = true
   if (pendingStart) {
     setTime(tr, pendingStart[tr])
+    linkAt(pendingStart.ref, pendingStart.tgt)
   } else if (sortedSegIdx.value.length) {
     // Land both viewers on the first matched segment so reviewers see the overlap immediately.
     const s = segments.value[sortedSegIdx.value[0]]
@@ -281,27 +286,6 @@ function retryLoad(tr: Track) {
   initialSeekDone[tr] = false
   el(tr)?.load()
 }
-
-watch(
-  () => props.result.id,
-  () => {
-    pauseBoth()
-    refTime.value = 0
-    tgtTime.value = 0
-    refDur.value = 0
-    tgtDur.value = 0
-    refPlaying.value = false
-    tgtPlaying.value = false
-    refState.value = 'loading'
-    tgtState.value = 'loading'
-    initialSeekDone.ref = false
-    initialSeekDone.tgt = false
-    pendingStart = null
-    linkedRate.value = 1
-    playbackError.value = ''
-    hover.value = null
-  }
-)
 
 /* ---------- Timeline geometry + hover ---------- */
 interface HoverInfo {
@@ -424,17 +408,24 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
       <div class="stage-col">
         <div class="stage-cap">
           <span class="cap-dot ref" />
-          <span class="cap-role">參考</span>
+          <span class="cap-role">參考影片</span>
+          <span class="time tabular">{{ formatTimecode(refTime) }} / {{ formatTimecode(refTotal) }}</span>
+        </div>
+        <div class="caption">
           <span class="cap-title truncate" :title="result.ref_title || result.ref_media_id">
             {{ result.ref_title || result.ref_media_id }}
           </span>
         </div>
-        <div class="stage" :class="{ playing: refPlaying, ready: refState === 'ready' }" @click="onStageClick('ref')">
+        <div
+          class="stage"
+          :class="{ playing: refPlaying, ready: refState === 'ready' }"
+          @click="onStageClick('ref')"
+        >
           <video
             ref="refEl"
             :src="api.streamUrl(result.ref_media_id)"
             :muted="muted || audioFrom !== 'ref'"
-            preload="metadata"
+            preload="auto"
             playsinline
             disablepictureinpicture
             @loadedmetadata="onLoadedMeta('ref')"
@@ -452,25 +443,45 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
             <span>無法載入參考影片串流</span>
             <button class="btn btn-sm" @click="retryLoad('ref')"><RotateCcw :size="12" /> 重新載入</button>
           </div>
+          <input
+            class="scrub"
+            type="range"
+            min="0"
+            step="0.01"
+            :aria-label="'參考影片進度'"
+            :value="refTime"
+            :max="refTotal || 1"
+            @click.stop
+            @input="seekTrack('ref', Number(($event.target as HTMLInputElement).value))"
+          />
           <span v-if="refSegIdx >= 0" class="stage-chip ref">重合 #{{ refSegIdx + 1 }}</span>
-          <span v-if="refState === 'ready' && !refPlaying" class="stage-glyph"><Play :size="isTheater ? 22 : 16" /></span>
+          <span v-if="refState === 'ready' && !refPlaying" class="stage-glyph"
+            ><Play :size="isTheater ? 22 : 16"
+          /></span>
         </div>
       </div>
 
       <div class="stage-col">
         <div class="stage-cap">
           <span class="cap-dot tgt" />
-          <span class="cap-role">目標</span>
+          <span class="cap-role">目標影片</span>
+          <span class="time tabular">{{ formatTimecode(tgtTime) }} / {{ formatTimecode(tgtTotal) }}</span>
+        </div>
+        <div class="caption">
           <span class="cap-title truncate" :title="result.target_title || result.target_media_id">
             {{ result.target_title || result.target_media_id }}
           </span>
         </div>
-        <div class="stage" :class="{ playing: tgtPlaying, ready: tgtState === 'ready' }" @click="onStageClick('tgt')">
+        <div
+          class="stage"
+          :class="{ playing: tgtPlaying, ready: tgtState === 'ready' }"
+          @click="onStageClick('tgt')"
+        >
           <video
             ref="tgtEl"
             :src="api.streamUrl(result.target_media_id)"
             :muted="muted || audioFrom !== 'tgt'"
-            preload="metadata"
+            preload="auto"
             playsinline
             disablepictureinpicture
             @loadedmetadata="onLoadedMeta('tgt')"
@@ -488,8 +499,21 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
             <span>無法載入目標影片串流</span>
             <button class="btn btn-sm" @click="retryLoad('tgt')"><RotateCcw :size="12" /> 重新載入</button>
           </div>
+          <input
+            class="scrub"
+            type="range"
+            min="0"
+            step="0.01"
+            :aria-label="'目標影片進度'"
+            :value="tgtTime"
+            :max="tgtTotal || 1"
+            @click.stop
+            @input="seekTrack('tgt', Number(($event.target as HTMLInputElement).value))"
+          />
           <span v-if="tgtSegIdx >= 0" class="stage-chip tgt">重合 #{{ tgtSegIdx + 1 }}</span>
-          <span v-if="tgtState === 'ready' && !tgtPlaying" class="stage-glyph"><Play :size="isTheater ? 22 : 16" /></span>
+          <span v-if="tgtState === 'ready' && !tgtPlaying" class="stage-glyph"
+            ><Play :size="isTheater ? 22 : 16"
+          /></span>
         </div>
       </div>
     </div>
@@ -498,7 +522,12 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
     <div v-if="playbackError" role="alert">{{ playbackError }}</div>
     <div class="transport">
       <div class="tp-group">
-        <button class="icon-btn" title="上一個重合片段 ( [ )" :disabled="!segments.length" @click="jumpSegment(-1)">
+        <button
+          class="icon-btn"
+          title="上一個重合片段 ( [ )"
+          :disabled="!segments.length"
+          @click="jumpSegment(-1)"
+        >
           <SkipBack :size="14" />
         </button>
         <button class="icon-btn step-btn mono" title="後退 1 秒 (←，Shift 為 5 秒)" @click="step(-1)">−1s</button>
@@ -512,19 +541,6 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
         </button>
       </div>
 
-      <div class="tp-timecodes mono">
-        <div class="tc-row" title="參考影片時間碼">
-          <i class="tc-dot ref" />
-          <span class="tc-cur">{{ formatTimecode(refTime) }}</span>
-          <span class="tc-tot">/ {{ formatTimecode(refTotal) }}</span>
-        </div>
-        <div class="tc-row" title="目標影片時間碼">
-          <i class="tc-dot tgt" />
-          <span class="tc-cur">{{ formatTimecode(tgtTime) }}</span>
-          <span class="tc-tot">/ {{ formatTimecode(tgtTotal) }}</span>
-        </div>
-      </div>
-
       <div class="tp-group tp-right">
         <button
           v-if="!muted"
@@ -534,18 +550,24 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
         >
           <i class="tc-dot" :class="audioFrom" />{{ audioFrom === 'ref' ? '參考聲道' : '目標聲道' }}
         </button>
-        <button class="icon-btn" :class="{ on: !muted }" :title="muted ? '取消靜音 (M)' : '靜音 (M)'" @click="muted = !muted">
+        <button
+          class="icon-btn"
+          :class="{ on: !muted }"
+          :title="muted ? '取消靜音 (M)' : '靜音 (M)'"
+          @click="muted = !muted"
+        >
           <VolumeX v-if="muted" :size="15" />
           <Volume2 v-else :size="15" />
         </button>
         <button
-          class="icon-btn"
+          class="icon-btn sync-btn"
+          :aria-pressed="syncLock"
           :class="{ on: syncLock }"
           :title="syncLock ? '同步鎖定中：兩軌保持相對位置' : '同步已解除：可各自點擊播放與跳轉'"
           @click="syncLock = !syncLock"
         >
           <Link2 v-if="syncLock" :size="15" />
-          <Link2Off v-else :size="15" />
+          <Link2Off v-else :size="15" /> {{ syncLock ? '同步播放' : '獨立播放' }}
         </button>
         <button v-if="!isTheater" class="icon-btn" title="劇院模式並排檢視 (F)" @click="expand">
           <Maximize2 :size="14" />
@@ -589,7 +611,9 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
               :aria-label="`重合片段 ${i + 1}`"
               @click.stop="seekSegment(i)"
             >
-              <span v-if="segBox(seg.ref_start, seg.ref_end, refTotal).width > 5" class="seg-num mono">{{ i + 1 }}</span>
+              <span v-if="segBox(seg.ref_start, seg.ref_end, refTotal).width > 5" class="seg-num mono">{{
+                i + 1
+              }}</span>
             </button>
             <div v-if="hover?.track === 'ref'" class="hover-line" :style="{ left: hover.ratio * 100 + '%' }" />
             <div class="playhead" :style="{ left: pct(refTime, refTotal) + '%' }" />
@@ -623,24 +647,23 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
               :aria-label="`重合片段 ${i + 1}`"
               @click.stop="seekSegment(i)"
             >
-              <span v-if="segBox(seg.target_start, seg.target_end, tgtTotal).width > 5" class="seg-num mono">{{ i + 1 }}</span>
+              <span v-if="segBox(seg.target_start, seg.target_end, tgtTotal).width > 5" class="seg-num mono">{{
+                i + 1
+              }}</span>
             </button>
             <div v-if="hover?.track === 'tgt'" class="hover-line" :style="{ left: hover.ratio * 100 + '%' }" />
             <div class="playhead" :style="{ left: pct(tgtTime, tgtTotal) + '%' }" />
           </div>
 
-          <div
-            v-if="hover"
-            class="tl-tip"
-            :style="{ left: hover.x + 'px' }"
-          >
+          <div v-if="hover" class="tl-tip" :style="{ left: hover.x + 'px' }">
             <template v-if="hoverSeg">
               <div class="tip-head">
                 <span>重合片段 #{{ hover.seg + 1 }}</span>
                 <span class="mono">{{ (hoverSeg.confidence * 100).toFixed(0) }}%</span>
               </div>
               <div class="tip-row mono">
-                <i class="tc-dot ref" />{{ formatTimecode(hoverSeg.ref_start) }} – {{ formatTimecode(hoverSeg.ref_end) }}
+                <i class="tc-dot ref" />{{ formatTimecode(hoverSeg.ref_start) }} –
+                {{ formatTimecode(hoverSeg.ref_end) }}
               </div>
               <div class="tip-row mono">
                 <i class="tc-dot tgt" />{{ formatTimecode(hoverSeg.target_start) }} –
@@ -667,15 +690,16 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 .studio {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
+  container-type: inline-size;
 }
 
 /* ---------- Viewers ---------- */
 .stages {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 14px;
 }
 
 .stage-col {
@@ -689,18 +713,29 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-secondary);
   min-width: 0;
-  height: 16px;
+  height: 24px;
 }
 
 .cap-role {
   font-weight: 600;
+  font-size: 15px;
   color: var(--text-primary);
   flex-shrink: 0;
 }
 
+.time {
+  margin-left: auto;
+  font-size: 12px;
+}
+.caption {
+  display: flex;
+  min-width: 0;
+  padding-bottom: 4px;
+  font-size: var(--small);
+}
 .cap-title {
   color: var(--text-muted);
 }
@@ -765,7 +800,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: rgba(255, 255, 255, 0.55);
   cursor: default;
   text-align: center;
@@ -792,19 +827,41 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   pointer-events: none;
 }
 
-.stage-chip.ref {
-  background: var(--track-ref);
-  color: #fff;
-}
-
+.stage-chip.ref,
 .stage-chip.tgt {
-  background: var(--track-tgt);
+  top: 10px;
+  left: 10px;
+  font-size: 11px;
+  background: #111b;
+  color: white;
+  height: 22px;
+  border-radius: 5px;
 }
-
+.scrub {
+  position: absolute;
+  bottom: 6px;
+  left: 4%;
+  width: 92%;
+  opacity: 0;
+  accent-color: var(--ref-bar);
+}
+.stage-col:last-child .scrub {
+  accent-color: var(--target-bar);
+}
+.stage:hover .scrub,
+.scrub:focus-visible {
+  opacity: 1;
+}
+.sync-btn {
+  width: auto;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 13px;
+}
 .stage-glyph {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
+  right: 10px;
+  bottom: 26px;
   width: 26px;
   height: 26px;
   border-radius: 50%;
@@ -828,7 +885,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 4px 6px;
+  padding: 8px;
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
@@ -847,20 +904,22 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 .step-btn {
   width: auto;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .play-btn {
-  width: 32px;
-  height: 28px;
+  width: 46px;
+  height: 34px;
   margin: 0 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-  background: var(--text-primary);
-  color: var(--bg-surface);
-  transition: opacity var(--ease-ui), transform var(--ease-ui);
+  background: var(--accent);
+  color: var(--accent-text);
+  transition:
+    opacity var(--ease-ui),
+    transform var(--ease-ui);
 }
 
 .play-btn:hover {
@@ -871,41 +930,19 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   transform: scale(0.96);
 }
 
-.tp-timecodes {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  font-size: 11.5px;
-  line-height: 1.3;
-  min-width: 0;
-}
-
-.tc-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.tc-cur {
-  color: var(--text-primary);
-}
-
-.tc-tot {
-  color: var(--text-muted);
-}
-
 .audio-src {
   height: 24px;
   padding: 0 8px;
   border-radius: var(--radius-xs);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   box-shadow: inset 0 0 0 1px var(--border-subtle);
-  transition: background var(--ease-ui), color var(--ease-ui);
+  transition:
+    background var(--ease-ui),
+    color var(--ease-ui);
   margin-right: 2px;
 }
 
@@ -918,8 +955,8 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 .timeline {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 2px;
+  gap: 14px;
+  padding-top: 10px;
 }
 
 .tl-head {
@@ -930,13 +967,13 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 }
 
 .tl-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .tl-grid {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
+  grid-template-columns: 123px minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -951,14 +988,14 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
 }
 
 .tl-dur {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -1014,16 +1051,17 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  transition: filter var(--ease-ui), box-shadow var(--ease-ui);
+  transition:
+    filter var(--ease-ui),
+    box-shadow var(--ease-ui);
   cursor: pointer;
 }
 
 .seg.ref {
-  background: var(--track-ref);
+  background: var(--ref-bar);
 }
-
 .seg.tgt {
-  background: var(--track-tgt);
+  background: var(--target-bar);
 }
 
 .seg:hover,
@@ -1032,18 +1070,12 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
 }
 
 .seg.active {
-  box-shadow: 0 0 0 1.5px var(--playhead);
+  filter: saturate(1.3);
 }
-
 .seg-num {
-  font-size: 9.5px;
-  font-weight: 600;
-  color: rgba(0, 0, 0, 0.72);
+  font-size: 11px;
+  color: #1e1920;
   pointer-events: none;
-}
-
-.seg.ref .seg-num {
-  color: rgba(255, 255, 255, 0.9);
 }
 
 .playhead {
@@ -1077,7 +1109,7 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
   pointer-events: none;
   display: flex;
@@ -1123,12 +1155,6 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   padding: 6px 10px;
 }
 
-.v-theater .tp-timecodes {
-  flex-direction: row;
-  gap: 18px;
-  font-size: 13px;
-}
-
 .v-theater .lane,
 .v-theater .tl-label {
   white-space: nowrap;
@@ -1145,18 +1171,60 @@ defineExpose({ seekSegment, seekTo, getTimes, pause: pauseBoth, togglePlay })
   height: 22px;
 }
 
-.v-theater .tl-grid {
-  grid-template-columns: 92px minmax(0, 1fr);
+.transport,
+.tl-head {
+  flex-wrap: wrap;
 }
-
-.v-theater .seg-num {
-  font-size: 10.5px;
+.tl-head .mono {
+  font-size: 13px;
+  color: var(--text-muted);
 }
-.transport, .tl-head { flex-wrap: wrap; height: auto; gap: 8px; }
-@media (max-width: 600px) {
-  .tl-hint, .tl-dur, .tc-tot { display:none; }
-  .tp-group { gap:4px; }
-  .tp-right { width:100%; justify-content:center; }
-  .tl-grid { grid-template-columns: 48px minmax(0,1fr); }
+@container (max-width:610px) {
+  .tl-grid {
+    grid-template-columns: 50px minmax(0, 1fr);
+  }
+  .tl-hint,
+  .tl-dur {
+    display: none;
+  }
+  .time {
+    font-size: 10px;
+  }
+  .tl-tip {
+    max-width: 100%;
+    min-width: 0;
+    width: 198px;
+  }
+}
+@container (max-width:460px) {
+  .stage-cap,
+  .v-theater .stage-cap {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .time {
+    margin: 0;
+    width: 100%;
+    font-size: 11px;
+  }
+  .stage-chip.ref,
+  .stage-chip.tgt {
+    display: none;
+  }
+  .transport {
+    justify-content: center;
+    gap: 4px;
+  }
+  .stages {
+    gap: 8px;
+  }
+  .stage-msg {
+    font-size: 11px;
+  }
+}
+@media (pointer: coarse) {
+  .scrub {
+    opacity: 1;
+  }
 }
 </style>

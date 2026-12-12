@@ -11,8 +11,12 @@ import type {
   ReviewStatus,
 } from '@/types/api'
 
-const savedTab = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('vss_active_tab') : null) as NavTab | null
-const activeTab = ref<NavTab>(savedTab && ['workspace', 'library', 'history', 'settings'].includes(savedTab) ? savedTab : 'workspace')
+const savedTab = (
+  typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('vss_active_tab') : null
+) as NavTab | null
+const activeTab = ref<NavTab>(
+  savedTab && ['workspace', 'library', 'history', 'settings'].includes(savedTab) ? savedTab : 'workspace'
+)
 watch(activeTab, (v) => {
   if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('vss_active_tab', v)
 })
@@ -24,7 +28,7 @@ const weights = ref({ visual: 0.45, audio: 0.3, text: 0.25 })
 
 const sampleFps = ref<number | null>(null)
 const reconnecting = ref(false)
-const validWeights = computed(() => Object.values(weights.value).every(w => w > 0 && w <= 1))
+const validWeights = computed(() => Object.values(weights.value).every((w) => w > 0 && w <= 1))
 const refMedia = ref<MediaItem | null>(null)
 const targetMedias = ref<MediaItem[]>([])
 const activeJob = ref<JobRecord | null>(null)
@@ -37,7 +41,7 @@ const builderOpen = ref(false)
 function stubFromItem(it: JobItem): MediaItem {
   return {
     id: it.media_id,
-    source_type: ((it.source_type as MediaItem['source_type']) || 'local'),
+    source_type: (it.source_type as MediaItem['source_type']) || 'local',
     source_uri: it.source_uri || '',
     title: it.title || it.media_id,
     duration: it.duration || 0,
@@ -82,8 +86,10 @@ function closeSse() {
 
 function connectJobSse(jobId: string) {
   closeSse()
-  const stream = sse = new EventSource(`/api/jobs/${jobId}/events`)
-  stream.onopen = () => { if (stream === sse) reconnecting.value = false }
+  const stream = (sse = new EventSource(`/api/jobs/${jobId}/events`))
+  stream.onopen = () => {
+    if (stream === sse) reconnecting.value = false
+  }
   stream.onmessage = async (evt) => {
     if (stream !== sse) return
     if (!evt.data) return
@@ -122,12 +128,12 @@ function connectJobSse(jobId: string) {
       }
     } else if (data.type === 'result') {
       const job = activeJob.value
-      const rows = job.results ??= []
+      const rows = (job.results ??= [])
       const row = data.result as ComparisonResult
       if (data.completed_pairs <= job.completed_pairs) return
       // SSE carries the new row. Join titles locally and reconcile once at completion.
       for (const side of ['ref', 'target'] as const) {
-        const item = job.items?.find(it => it.media_id === row[`${side}_media_id`])
+        const item = job.items?.find((it) => it.media_id === row[`${side}_media_id`])
         row[`${side}_title`] = item?.title
         row[`${side}_duration`] = item?.duration
         row[`${side}_source_type`] = item?.source_type
@@ -158,9 +164,7 @@ function connectJobSse(jobId: string) {
 
 let navigation = 0
 export function useWorkspace() {
-  const isRunning = computed(
-    () => activeJob.value?.status === 'queued' || activeJob.value?.status === 'running'
-  )
+  const isRunning = computed(() => activeJob.value?.status === 'queued' || activeJob.value?.status === 'running')
 
   const canStart = computed(() => {
     if (!validWeights.value || submitting.value || isRunning.value) return false
@@ -260,6 +264,7 @@ export function useWorkspace() {
       })
       if (nav !== navigation) return
       activeJob.value = job
+      clearInputs()
       builderOpen.value = false
       connectJobSse(job.id)
     } catch (e: any) {
@@ -300,17 +305,17 @@ export function useWorkspace() {
     }
   }
 
-  async function openJob(jobId: string) {
+  async function openJob(jobId: string, restore = false) {
     workspaceError.value = null
     const nav = ++navigation
     const job = await api.getJob(jobId)
     if (nav !== navigation) return
     activeJob.value = job
     selectedResultId.value = job.results?.[0]?.id || null
-    activeTab.value = 'workspace'
-    builderOpen.value = false
-    refMedia.value = null
-    targetMedias.value = []
+    if (!restore) {
+      activeTab.value = 'workspace'
+      builderOpen.value = false
+    }
     if (job.status === 'queued' || job.status === 'running') {
       connectJobSse(job.id)
     } else {
@@ -320,12 +325,17 @@ export function useWorkspace() {
 
   if (!restoredOnce && typeof sessionStorage !== 'undefined') {
     restoredOnce = true
-    api.getSettings().then(st => {
-      if (!builderOpen.value) applyConfig({ ...st })
-    }).catch(() => { workspaceError.value = '無法讀取設定，暫用預設值。' })
+    api
+      .getSettings()
+      .then((st) => {
+        if (!builderOpen.value) applyConfig({ ...st })
+      })
+      .catch(() => {
+        workspaceError.value = '無法讀取設定，暫用預設值。'
+      })
     const lastId = sessionStorage.getItem('vss_active_job_id')
     if (lastId && !activeJob.value) {
-      openJob(lastId).catch(() => sessionStorage.removeItem('vss_active_job_id'))
+      openJob(lastId, true).catch(() => sessionStorage.removeItem('vss_active_job_id'))
     }
   }
 
@@ -345,7 +355,10 @@ export function useWorkspace() {
   }
 
   return {
-    reconnecting, validWeights, sampleFps, applyConfig,
+    reconnecting,
+    validWeights,
+    sampleFps,
+    applyConfig,
     activeTab,
     jobMode,
     pipelineMode,

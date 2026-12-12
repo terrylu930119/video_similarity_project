@@ -1,9 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { CheckCircle2, ChevronDown, ChevronRight, Flag, X, XCircle } from 'lucide-vue-next'
+import { computed, nextTick, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  X,
+  List,
+  ScanLine,
+  AudioLines,
+  FileText,
+  ChartNoAxesColumn,
+  Info,
+  Download,
+} from 'lucide-vue-next'
+import TranscriptCompare from './TranscriptCompare.vue'
+import { api } from '@/services/api'
 import DualVideoStudio from '@/components/DualVideoStudio.vue'
 import TheaterModal from '@/components/TheaterModal.vue'
-import type { ComparisonResult, JobItem, MatchedSegment, ReviewStatus, StudioTimes } from '@/types/api'
+import type { ComparisonResult, JobItem, JobRecord, MatchedSegment, ReviewStatus, StudioTimes } from '@/types/api'
 import {
   formatTimecode,
   matchTypeClass,
@@ -11,18 +26,20 @@ import {
   modalityStatusLabel,
   reviewStatusClass,
   reviewStatusLabel,
-  textRelationLabel,
   textStatusLabel,
 } from '@/utils/format'
 
 const props = defineProps<{
   result: ComparisonResult
+  job: JobRecord
+  error: string | null
   items?: JobItem[]
   position?: { index: number; total: number }
 }>()
 
 const emit = defineEmits<{
   close: []
+  move: [delta: number]
   review: [resultId: string, status: ReviewStatus, note: string]
 }>()
 
@@ -31,17 +48,19 @@ const theaterAt = ref<StudioTimes | null>(null)
 const theaterOpen = ref(false)
 const activeSeg = ref(-1)
 const noteInput = ref('')
-const showLogs = ref(false)
-const showTranscript = ref(false)
-const expandTranscript = ref(false)
+const player = ref<HTMLElement>()
+const panel = ref<HTMLElement>()
+const details = ref(false)
+const icons = [ScanLine, AudioLines, FileText]
 const segTrack = ref<'combined' | 'visual' | 'audio' | 'text'>('combined')
 
 watch(
   () => props.result.id,
   () => {
     noteInput.value = props.result.review_note || ''
-    showLogs.value = false
-    expandTranscript.value = false
+    if (player.value) player.value.scrollTop = 0
+    if (panel.value) panel.value.scrollTop = 0
+    details.value = false
     segTrack.value = 'combined'
   },
   { immediate: true }
@@ -61,8 +80,8 @@ const weightPct = (k: string) => {
 const modalities = computed(() => {
   const m = props.result.modalities
   const visAvail = m?.visual ? m.visual.available : true
-  const audAvail = m?.audio ? (m.audio.available && m.audio.score !== null) : props.result.audio_available
-  const txtAvail = m?.text ? (m.text.available && m.text.score !== null) : props.result.text_meaningful
+  const audAvail = m?.audio ? m.audio.available && m.audio.score !== null : props.result.audio_available
+  const txtAvail = m?.text ? m.text.available && m.text.score !== null : props.result.text_meaningful
   return [
     {
       key: 'visual',
@@ -96,7 +115,9 @@ const modalities = computed(() => {
       status: m?.text?.status || (txtAvail ? 'matched' : 'insufficient_data'),
       note: m?.text
         ? modalityStatusLabel(m.text.status, m.text.detail)
-        : (textStatusLabel(props.result.text_status) === '—' ? '資料不足' : textStatusLabel(props.result.text_status)),
+        : textStatusLabel(props.result.text_status) === '—'
+          ? '資料不足'
+          : textStatusLabel(props.result.text_status),
       confidence: m?.text?.confidence ?? (txtAvail ? props.result.text_score / 100 : 0),
       covRef: m?.text?.coverage_ref ?? 0,
       covTgt: m?.text?.coverage_target ?? 0,
@@ -115,78 +136,16 @@ const segmentTabs = computed(() => {
   ]
 })
 
+const activeEvidence = computed(() => modalities.value.find((m) => m.key === segTrack.value))
 const activeSegments = computed<MatchedSegment[]>(() => {
   return segmentTabs.value.find((t) => t.key === segTrack.value)?.segs || []
 })
 
 watch(segTrack, async (track) => {
-  if (track === 'text') showTranscript.value = true
+  if (track === 'text') details.value = false
   await nextTick()
   if (activeSegments.value.length) seekSegment(0)
 })
-
-const textMeta = computed(() => {
-  const t = props.result.modalities?.text
-  return {
-    relation: t?.relation || null,
-    semantic: t?.semantic_score,
-    lexical: t?.lexical_score,
-  }
-})
-
-function buildHighlightedTokens(sourceText: string, otherText: string): { text: string; hit: boolean }[] {
-  const limit = expandTranscript.value ? sourceText.length : 500
-  const sliced = sourceText.slice(0, limit)
-  if (!sliced || !otherText || textMeta.value.relation !== 'verbatim_overlap') {
-    return [{ text: sliced, hit: false }]
-  }
-  const otherWords = otherText.toLowerCase().match(/[a-z0-9']+/g) || []
-  if (otherWords.length >= 3 && !/[\u3040-\u9fff\uac00-\ud7af]/.test(sliced)) {
-    const shingles = new Set<string>()
-    for (let i = 0; i <= otherWords.length - 3; i++) {
-      shingles.add(`${otherWords[i]} ${otherWords[i + 1]} ${otherWords[i + 2]}`)
-    }
-    const tokens = sliced.split(/(\s+)/)
-    const hitIdx = new Set<number>()
-    const wordPositions: { idx: number; w: string }[] = []
-    tokens.forEach((tok, idx) => {
-      const clean = tok.toLowerCase().replace(/[^a-z0-9']/g, '')
-      if (clean) wordPositions.push({ idx, w: clean })
-    })
-    for (let i = 0; i <= wordPositions.length - 3; i++) {
-      const key = `${wordPositions[i].w} ${wordPositions[i + 1].w} ${wordPositions[i + 2].w}`
-      if (shingles.has(key)) {
-        hitIdx.add(wordPositions[i].idx)
-        hitIdx.add(wordPositions[i + 1].idx)
-        hitIdx.add(wordPositions[i + 2].idx)
-      }
-    }
-    return tokens.map((tok, idx) => ({ text: tok, hit: hitIdx.has(idx) }))
-  }
-  // CJK fallback: mark 4-char sequences present in otherText
-  const cleanOther = otherText.toLowerCase().replace(/\s+/g, '')
-  const out: { text: string; hit: boolean }[] = []
-  let i = 0
-  while (i < sliced.length) {
-    const sub = sliced.slice(i, i + 4).toLowerCase()
-    const isHit = sub.length === 4 && !/\s/.test(sub) && cleanOther.includes(sub)
-    if (isHit) {
-      out.push({ text: sliced.slice(i, i + 4), hit: true })
-      i += 4
-    } else {
-      out.push({ text: sliced[i], hit: false })
-      i += 1
-    }
-  }
-  return out
-}
-
-const refTranscriptTokens = computed(() =>
-  buildHighlightedTokens(props.result.ref_transcript || '', props.result.target_transcript || '')
-)
-const tgtTranscriptTokens = computed(() =>
-  buildHighlightedTokens(props.result.target_transcript || '', props.result.ref_transcript || '')
-)
 
 function openTheater(times: StudioTimes) {
   theaterAt.value = times
@@ -205,27 +164,75 @@ function seekSegment(i: number) {
 function handleReview(status: ReviewStatus) {
   emit('review', props.result.id, status, noteInput.value)
 }
+
+function onShortcut(event: KeyboardEvent) {
+  if (
+    event.repeat ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    (event.target as HTMLElement)?.closest('input,textarea,select')
+  )
+    return
+  if (!['1', '2', '3'].includes(event.key)) return
+  const status = ({ '1': 'confirmed', '2': 'false_positive', '3': 'flagged' } as const)[
+    event.key as '1' | '2' | '3'
+  ]
+  if (status) handleReview(status)
+}
+onMounted(() => window.addEventListener('keydown', onShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onShortcut))
+
+function jumpToFirstSegment() {
+  seekSegment(0)
+  player.value?.scrollIntoView({ block: 'nearest' })
+}
 </script>
 
 <template>
-  <aside class="inspector">
-    <header class="insp-header">
-      <div class="insp-title">
-        <span class="pill" :class="matchTypeClass(result.match_type)">{{ matchTypeLabel(result.match_type) }}</span>
-        <span class="insp-score mono">{{ result.overall_score.toFixed(1) }}<small>%</small></span>
+  <div class="inspector">
+    <header class="section-head">
+      <div class="job-summary inline">
+        <h1>比對工作台</h1>
+        <span class="muted"
+          >{{ job.completed_pairs }} / {{ job.total_pairs }} 組 · 門檻
+          {{ job.config.match_threshold ?? 60 }}%</span
+        >
       </div>
-      <div class="insp-head-right">
-        <span v-if="position" class="insp-pos mono" title="使用 J / K 切換上下一筆">
-          {{ position.index + 1 }} / {{ position.total }}
-        </span>
-        <span class="insp-keys"><span class="kbd">J</span><span class="kbd">K</span></span>
-        <button class="icon-btn" title="關閉檢視器" @click="emit('close')"><X :size="15" /></button>
+      <div class="inline">
+        <a class="btn btn-ghost btn-sm" :href="api.exportJobUrl(job.id, 'csv')"><Download :size="15" /> CSV</a>
+        <button class="btn" @click="emit('close')"><List :size="17" />返回結果列表</button>
       </div>
     </header>
-
     <div class="insp-body">
-      <section class="insp-section studio-section">
+      <div ref="player" class="studio-main">
+        <div class="pair-heading">
+          <h2 class="truncate" :title="result.target_title">
+            {{ result.target_title || result.target_media_id }}
+          </h2>
+          <div class="navigation inline">
+            <button class="icon-btn" title="上一組 (K)" :disabled="!position?.index" @click="emit('move', -1)">
+              <ChevronLeft :size="18" />
+            </button>
+            <span class="tabular"
+              >{{ position ? position.index + 1 : '—' }} / {{ position?.total ?? job.total_pairs }}</span
+            >
+            <button
+              class="icon-btn"
+              title="下一組 (J)"
+              :disabled="!position || position.index + 1 >= position.total"
+              @click="emit('move', 1)"
+            >
+              <ChevronRight :size="18" />
+            </button>
+          </div>
+        </div>
+        <button class="mobile-score" @click="panel?.scrollIntoView({ block: 'start' })">
+          <span>{{ matchTypeLabel(result.match_type) }} · {{ result.overall_score.toFixed(1) }}%</span>
+          <span class="inline">查看證據與審核 <ChevronRight :size="15" /></span>
+        </button>
         <DualVideoStudio
+          :key="result.id"
           ref="studio"
           :result="result"
           :segments="activeSegments"
@@ -234,623 +241,523 @@ function handleReview(status: ReviewStatus) {
           @expand="openTheater"
           @active-segment="(i) => (activeSeg = i)"
         />
-      </section>
-
-      <!-- Score breakdown -->
-      <section class="insp-section">
-        <div class="section-head">
-          <span class="section-label">比對依據</span>
-          <span class="head-meta mono">倍速 {{ result.speed_ratio.toFixed(2) }}× · 偏移 {{ result.lag_seconds.toFixed(1) }}s</span>
-        </div>
-        <div class="mod-list">
-          <div v-for="m in modalities" :key="m.key" class="mod-item" :class="{ off: !m.available }">
-            <div class="mod-row">
-              <button class="mod-label" :title="'查看' + m.label + '片段'" @click="segTrack = m.key as typeof segTrack">{{ m.label }}</button>
-              <div class="mod-bar">
-                <div v-if="m.available && m.value !== null" class="mod-fill" :class="`fill-${m.key}`" :style="{ width: m.value + '%' }" />
-              </div>
-              <span class="mod-val mono">{{ m.available && m.value !== null ? m.value.toFixed(1) + '%' : '—' }}</span>
-              <span class="mod-weight mono" title="綜合分數權重">{{ m.weight ? '×' + m.weight : '' }}</span>
-            </div>
-            <div class="mod-sub mono">
-              <span class="mod-status-tag" :class="`st-${m.status}`">{{ m.note }}</span>
-              <span v-if="m.available">參考 / 目標覆蓋率 {{ (m.covRef * 100).toFixed(0) }}% / {{ (m.covTgt * 100).toFixed(0) }}%</span>
+        <!-- Matched segments -->
+        <section class="insp-section">
+          <div class="section-head">
+            <span class="section-label">對齊片段</span>
+            <div class="seg-tabs">
+              <button
+                v-for="tab in segmentTabs"
+                :key="tab.key"
+                class="seg-tab"
+                :aria-pressed="segTrack === tab.key"
+                :class="{ active: segTrack === tab.key }"
+                @click="segTrack = tab.key"
+              >
+                {{ tab.label }} <span class="mono">{{ tab.segs.length }}</span>
+              </button>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- Matched segments -->
-      <section class="insp-section">
-        <div class="section-head">
-          <span class="section-label">對齊片段</span>
-          <div class="seg-tabs">
+          <p v-if="segTrack === 'text' && activeSegments.length" class="timing-note">
+            文本區間依語句時間估算。核對畫面與聲音時，請切回「綜合」。
+          </p>
+          <div v-if="activeSegments.length" class="seg-table">
+            <div class="seg-thead">
+              <span>#</span>
+              <span>參考區間</span>
+              <span>目標區間</span>
+              <span class="r">長度</span>
+              <span class="r">信心</span>
+            </div>
             <button
-              v-for="tab in segmentTabs"
-              :key="tab.key"
-              class="seg-tab" :aria-pressed="segTrack === tab.key"
-              :class="{ active: segTrack === tab.key }"
-              @click="segTrack = tab.key"
+              v-for="(seg, idx) in activeSegments"
+              :key="idx"
+              class="seg-tr tabular"
+              :class="{ active: activeSeg === idx }"
+              @click="seekSegment(idx)"
             >
-              {{ tab.label }} <span class="mono">{{ tab.segs.length }}</span>
+              <span class="seg-idx">{{ idx + 1 }}</span>
+              <span
+                ><i class="dot ref" />{{ formatTimecode(seg.ref_start) }}–{{ formatTimecode(seg.ref_end) }}</span
+              >
+              <span
+                ><i class="dot tgt" />{{ formatTimecode(seg.target_start) }}–{{
+                  formatTimecode(seg.target_end)
+                }}</span
+              >
+              <span class="r muted">{{ seg.duration.toFixed(1) }}s</span>
+              <span class="r">{{ (seg.confidence * 100).toFixed(0) }}%</span>
             </button>
           </div>
-        </div>
-        <div v-if="activeSegments.length" class="seg-table">
-          <div class="seg-thead">
-            <span>#</span>
-            <span>參考</span>
-            <span>目標</span>
-            <span class="r">長度</span>
-            <span class="r">信心</span>
-          </div>
-          <button
-            v-for="(seg, idx) in activeSegments"
-            :key="idx"
-            class="seg-tr mono"
-            :class="{ active: activeSeg === idx }"
-            @click="seekSegment(idx)"
-          >
-            <span class="seg-idx">{{ idx + 1 }}</span>
-            <span><i class="dot ref" />{{ formatTimecode(seg.ref_start) }}–{{ formatTimecode(seg.ref_end) }}</span>
-            <span><i class="dot tgt" />{{ formatTimecode(seg.target_start) }}–{{ formatTimecode(seg.target_end) }}</span>
-            <span class="r muted">{{ seg.duration.toFixed(1) }}s</span>
-            <span class="r">{{ (seg.confidence * 100).toFixed(0) }}%</span>
+          <div v-else class="empty-line">此模態沒有可對齊的時間片段。</div>
+        </section>
+      </div>
+      <aside ref="panel">
+        <div class="evidence-tabs">
+          <button :aria-pressed="!details" @click="details = false">
+            <ChartNoAxesColumn :size="17" />比對證據
           </button>
+          <button :aria-pressed="details" @click="details = true"><Info :size="16" />詳細資訊</button>
         </div>
-        <div v-else class="empty-line">此模態沒有可對齊的時間片段。</div>
-      </section>
-
-      <!-- Transcript -->
-      <section v-if="result.ref_transcript || result.target_transcript || textMeta.relation" class="insp-section">
-        <div class="section-head">
-          <button class="disclosure" @click="showTranscript = !showTranscript">
-            <ChevronDown v-if="showTranscript" :size="14" />
-            <ChevronRight v-else :size="14" />
-            <span class="section-label">文本關聯與轉錄</span>
-          </button>
-          <span v-if="textMeta.relation" class="pill mono">{{ textRelationLabel(textMeta.relation) }}</span>
+        <div :key="result.id" class="evidence">
+          <template v-if="!details">
+            <h3>綜合相似度</h3>
+            <div class="section-head">
+              <strong class="score tabular">{{ result.overall_score.toFixed(1) }}<small>%</small></strong>
+              <span class="pill" :class="matchTypeClass(result.match_type)">{{
+                matchTypeLabel(result.match_type)
+              }}</span>
+            </div>
+            <div class="scores">
+              <button
+                v-for="(m, i) in modalities"
+                :key="m.key"
+                :title="'查看' + m.label + '對齊片段'"
+                :aria-pressed="segTrack === m.key"
+                @click="segTrack = segTrack === m.key ? 'combined' : (m.key as typeof segTrack)"
+              >
+                <span class="inline"><component :is="icons[i]" :size="17" />{{ m.label }}</span>
+                <template v-if="m.value !== null">
+                  <i><span :style="{ width: m.value + '%' }" /></i>
+                  <b class="tabular">{{ m.value.toFixed(1) }}%</b>
+                </template>
+                <small v-else :class="{ error: m.status === 'error' }">{{
+                  m.status === 'error' ? '分析失敗' : m.key === 'text' ? '資料不足' : '無有效音軌'
+                }}</small>
+                <ChevronRight :size="14" class="chevron" />
+              </button>
+            </div>
+            <div v-if="activeEvidence" class="track-summary">
+              <div class="section-head">
+                <strong>{{ activeEvidence.label }} · {{ activeEvidence.note }}</strong>
+                <button class="icon-btn" title="回到綜合時間軸" @click="segTrack = 'combined'">
+                  <X :size="15" />
+                </button>
+              </div>
+              <p v-if="activeEvidence.available">
+                覆蓋率　參考 {{ Math.round(activeEvidence.covRef * 100) }}%　目標
+                {{ Math.round(activeEvidence.covTgt * 100) }}%
+              </p>
+              <button
+                v-if="activeSegments.length"
+                class="btn btn-sm"
+                @click="jumpToFirstSegment"
+              >
+                定位第一段 · {{ formatTimecode(activeSegments[0].ref_start) }}
+              </button>
+            </div>
+            <TranscriptCompare :key="result.id" :result="result" :reading="segTrack === 'text'" />
+          </template>
+          <template v-else>
+            <h3>時間對齊</h3>
+            <p>倍速 {{ result.speed_ratio.toFixed(2) }}×　偏移 {{ result.lag_seconds.toFixed(1) }} 秒</p>
+            <section v-for="m in modalities" :key="m.key" class="detail">
+              <div class="section-head">
+                <b>{{ m.label }}比對</b><span :class="{ error: m.status === 'error' }">{{ m.note }}</span>
+              </div>
+              <p v-if="m.available">權重 {{ m.weight || '—' }}　信心 {{ Math.round(m.confidence * 100) }}%</p>
+              <p v-if="m.available">
+                覆蓋率　參考 {{ Math.round(m.covRef * 100) }}%　目標 {{ Math.round(m.covTgt * 100) }}%
+              </p>
+            </section>
+            <details v-if="itemLogs.length">
+              <summary>目標影片處理日誌（{{ itemLogs.length }}）</summary>
+              <p v-for="(line, i) in itemLogs" :key="i">{{ line }}</p>
+            </details>
+          </template>
         </div>
-        <div v-if="textMeta.semantic !== undefined" class="text-submeta mono">
-          <span>語意 {{ (textMeta.semantic * 100).toFixed(0) }}%</span>
-          <span>詞組重合 {{ ((textMeta.lexical || 0) * 100).toFixed(0) }}%</span>
-        </div>
-        <div v-if="textMeta.relation === 'semantic_similar'" class="semantic-note">
-          主題相近，缺少相同詞句，單憑此項不判定為重複。
-        </div>
-        <div v-if="showTranscript && (result.ref_transcript || result.target_transcript)" class="transcript">
-          <div class="tr-block">
-            <div class="tr-label"><i class="dot ref" />參考</div>
-            <p>
-              <template v-for="(tok, i) in refTranscriptTokens" :key="i">
-                <mark v-if="tok.hit" class="tr-hit">{{ tok.text }}</mark>
-                <template v-else>{{ tok.text }}</template>
-              </template>
-              <span v-if="!result.ref_transcript">—</span>
-            </p>
+        <footer class="insp-footer">
+          <div class="section-head">
+            <h3>人工審核</h3>
+            <span class="pill" :class="reviewStatusClass(result.review_status)">{{
+              reviewStatusLabel(result.review_status)
+            }}</span>
           </div>
-          <div class="tr-block">
-            <div class="tr-label"><i class="dot tgt" />目標</div>
-            <p>
-              <template v-for="(tok, i) in tgtTranscriptTokens" :key="i">
-                <mark v-if="tok.hit" class="tr-hit">{{ tok.text }}</mark>
-                <template v-else>{{ tok.text }}</template>
-              </template>
-              <span v-if="!result.target_transcript">—</span>
-            </p>
+          <div v-if="error" role="alert">{{ error }}</div>
+          <div class="inline">
+            <input
+              v-model="noteInput"
+              class="input"
+              placeholder="審核備註（選填）"
+              aria-label="審核備註"
+              @keydown.enter="handleReview(result.review_status)"
+            />
+            <button
+              v-if="noteInput !== (result.review_note || '')"
+              class="btn btn-sm"
+              @click="handleReview(result.review_status)"
+            >
+              儲存
+            </button>
           </div>
-          <button
-            v-if="(result.ref_transcript?.length || 0) > 500 || (result.target_transcript?.length || 0) > 500"
-            class="btn btn-ghost btn-sm tr-expand"
-            @click="expandTranscript = !expandTranscript"
-          >
-            {{ expandTranscript ? '收合全文' : '展開更多轉錄內容' }}
-          </button>
-        </div>
-      </section>
-
-      <!-- Logs -->
-      <section v-if="itemLogs.length" class="insp-section">
-        <button class="disclosure" @click="showLogs = !showLogs">
-          <ChevronDown v-if="showLogs" :size="14" />
-          <ChevronRight v-else :size="14" />
-          <span class="section-label">處理日誌</span>
-          <span class="head-meta">{{ itemLogs.length }}</span>
-        </button>
-        <div v-if="showLogs" class="log-box mono">
-          <div v-for="(l, i) in itemLogs" :key="i">{{ l }}</div>
-        </div>
-      </section>
+          <div class="review-actions">
+            <button
+              class="btn rv-confirm"
+              :class="{
+                current: result.review_status === 'confirmed',
+                'btn-primary': result.review_status === 'confirmed' || result.review_status === 'unreviewed',
+              }"
+              title="確認重複 (1)"
+              @click="handleReview('confirmed')"
+            >
+              <Check />確認重複
+            </button>
+            <button
+              class="btn"
+              :class="{ 'btn-primary': result.review_status === 'false_positive' }"
+              title="標記誤判 (2)"
+              @click="handleReview('false_positive')"
+            >
+              <X />標記誤判
+            </button>
+            <button
+              class="btn"
+              :class="{ 'btn-primary': result.review_status === 'flagged' }"
+              title="待追蹤 (3)"
+              @click="handleReview('flagged')"
+            >
+              <Flag />待追蹤
+            </button>
+          </div>
+        </footer>
+      </aside>
     </div>
-
-    <!-- Human review -->
-    <footer class="insp-footer">
-      <div class="review-line">
-        <span class="section-label">人工審核</span>
-        <span class="pill" :class="reviewStatusClass(result.review_status)">{{ reviewStatusLabel(result.review_status) }}</span>
-      </div>
-      <input
-        v-model="noteInput"
-        class="input"
-        type="text"
-        placeholder="審核備註（選填，Enter 儲存）"
-        @keydown.enter="handleReview(result.review_status)"
-      />
-      <div class="review-actions">
-        <button
-          class="rv-btn rv-confirm"
-          :class="{ current: result.review_status === 'confirmed' }"
-          @click="handleReview('confirmed')"
-        >
-          <CheckCircle2 :size="13" /> 確認重複 <span class="kbd">1</span>
-        </button>
-        <button
-          class="rv-btn rv-fp"
-          :class="{ current: result.review_status === 'false_positive' }"
-          @click="handleReview('false_positive')"
-        >
-          <XCircle :size="13" /> 標記誤判 <span class="kbd">2</span>
-        </button>
-        <button
-          class="rv-btn rv-flag"
-          :class="{ current: result.review_status === 'flagged' }"
-          @click="handleReview('flagged')"
-        >
-          <Flag :size="13" /> 待追蹤 <span class="kbd">3</span>
-        </button>
-      </div>
-    </footer>
-
-    <TheaterModal v-if="theaterOpen" :result="result" :segments="activeSegments" :start-at="theaterAt" @close="closeTheater" />
-  </aside>
+    <TheaterModal
+      v-if="theaterOpen"
+      :result="result"
+      :segments="activeSegments"
+      :start-at="theaterAt"
+      @close="closeTheater"
+    />
+  </div>
 </template>
 
 <style scoped>
 .inspector {
-  width: var(--inspector-width);
-  min-width: 0;
-  flex-shrink: 0;
+  --inset: clamp(18px, 2vw, 38px);
+  padding: var(--inset);
   height: 100%;
-  border-left: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
+  gap: var(--inset);
 }
-
-.insp-header {
-  height: 48px;
-  flex-shrink: 0;
-  padding: 0 10px 0 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+header {
+  flex: none;
 }
-
-.insp-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.mobile-score {
+  display: none;
 }
-
-.insp-score {
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+.job-summary {
+  gap: 18px;
 }
-
-.insp-score small {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-left: 1px;
+.job-summary span,
+.navigation {
+  font-size: var(--small);
 }
-
-.insp-head-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.insp-pos {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.insp-keys {
-  display: inline-flex;
-  gap: 2px;
-}
-
 .insp-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(344px, 27vw, 448px);
+  gap: var(--inset);
+  min-height: 0;
   flex: 1;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
-
+.studio-main,
+.evidence {
+  min-width: 0;
+  overflow: auto;
+}
+.pair-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.pair-heading h2 {
+  font-size: 19px;
+}
+.navigation {
+  flex: none;
+  gap: 5px;
+}
 .insp-section {
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-subtle);
+  margin-top: 26px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+.seg-tabs {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  gap: 3px;
 }
-
-.insp-section:last-child {
-  border-bottom: none;
-}
-
-.studio-section {
-  padding-top: 12px;
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.head-meta {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-/* modality rows */
-.mod-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mod-row {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) 76px 38px;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-
-.mod-label {
-  color: var(--text-secondary);
-}
-
-.mod-bar {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--bg-hover);
-  overflow: hidden;
-}
-
-.mod-fill {
-  height: 100%;
-  border-radius: 2px;
-  transition: width 240ms cubic-bezier(0.2, 0, 0, 1);
-}
-
-.fill-visual {
-  background: var(--track-ref);
-}
-
-.fill-audio {
-  background: var(--status-success);
-}
-
-.fill-text {
-  background: var(--track-tgt);
-}
-
-.mod-val {
-  text-align: right;
-  color: var(--text-primary);
-  font-size: 12px;
-}
-
-.mod-row.off .mod-val {
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-}
-
-.mod-weight {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  text-align: right;
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 16px;
-  margin: 2px 0 0;
-}
-
-.kv > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.kv dt {
-  color: var(--text-muted);
-}
-
-.kv dd {
-  margin: 0;
-  color: var(--text-primary);
-  text-align: right;
-}
-
-/* segment table */
-.seg-table {
-  display: flex;
-  flex-direction: column;
+.seg-tab {
   border-radius: var(--radius-sm);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  overflow: hidden;
+  padding: 7px 10px;
+  color: var(--text-secondary);
+  font-size: var(--small);
 }
-
-.seg-thead,
-.seg-tr {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) 44px 40px;
-  gap: 8px;
-  align-items: center;
-  padding: 0 10px;
-}
-
-.seg-thead {
-  height: 26px;
-  font-size: 10.5px;
-  color: var(--text-muted);
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.seg-tr {
-  height: 30px;
-  font-size: 11.5px;
-  text-align: left;
-  color: var(--text-primary);
-  border-bottom: 1px solid var(--border-subtle);
-  transition: background var(--ease-ui);
-}
-
-.seg-tr:last-child {
-  border-bottom: none;
-}
-
+.seg-tab:hover,
 .seg-tr:hover {
   background: var(--bg-hover);
 }
-
+.seg-tab.active,
 .seg-tr.active {
   background: var(--accent-soft);
+  color: var(--accent-ink);
 }
-
-.seg-tr > span {
-  display: flex;
+.timing-note {
+  margin-top: 10px;
+  font-size: var(--small);
+  color: var(--text-secondary);
+}
+.seg-table,
+.empty-line {
+  margin-top: 12px;
+}
+.seg-thead,
+.seg-tr {
+  display: grid;
+  grid-template-columns: 24px repeat(2, minmax(0, 1fr)) 0.5fr 0.45fr;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  overflow: hidden;
+  gap: 8px;
+  padding: 12px;
+  width: 100%;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  font-size: var(--small);
 }
-
-.seg-idx {
+.seg-thead,
+.empty-line {
   color: var(--text-muted);
 }
-
+.seg-tr .dot {
+  margin-right: 6px;
+}
 .r {
-  justify-content: flex-end;
   text-align: right;
 }
-
-.dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.dot.ref {
-  background: var(--track-ref);
-}
-
-.dot.tgt {
-  background: var(--track-tgt);
-}
-
-.empty-line {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.disclosure {
+aside {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-muted);
-  align-self: flex-start;
-}
-
-.disclosure:hover {
-  color: var(--text-primary);
-}
-
-.transcript {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0,1fr));
-  gap: 12px;
-}
-
-.tr-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 4px;
-}
-
-.tr-block p {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.log-box {
-  max-height: 180px;
-  overflow: auto;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-  background: var(--bg-input);
-  border-radius: var(--radius-sm);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  padding: 8px 10px;
-}
-
-/* review footer */
-.insp-footer {
-  flex-shrink: 0;
-  padding: 12px 16px 14px;
-  border-top: 1px solid var(--border-subtle);
+  min-height: 0;
+  flex-direction: column;
   background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.evidence-tabs {
   display: flex;
-  flex-direction: column;
+  flex: none;
+  padding-inline: 20px;
+  gap: 24px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.evidence-tabs button {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  height: 54px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
 }
-
-.review-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.evidence-tabs [aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
 }
-
-.review-actions {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+.evidence {
+  padding: 22px;
+  flex: 1;
 }
-
-.rv-btn {
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-primary);
+.score {
+  color: var(--accent-ink);
+  font-size: 38px;
+  letter-spacing: -1px;
+}
+.score small {
+  font-size: 0.72em;
+  margin-left: 2px;
+}
+.track-summary {
   background: var(--bg-elevated);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-  transition: background var(--ease-ui), color var(--ease-ui), box-shadow var(--ease-ui);
-  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  margin-bottom: 16px;
+  padding: 6px 12px 12px;
+  font-size: var(--small);
+  overflow-wrap: anywhere;
 }
-
-.rv-btn:hover {
-  background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+.track-summary .btn {
+  margin-top: 12px;
 }
-
-.rv-confirm.current {
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
-  box-shadow: inset 0 0 0 1px var(--status-danger);
+.scores {
+  display: grid;
+  margin: 8px 0 20px;
 }
-
-.rv-fp.current {
-  background: var(--status-success-soft);
-  color: var(--status-success);
-  box-shadow: inset 0 0 0 1px var(--status-success);
-}
-
-.rv-flag.current {
-  background: var(--status-warning-soft);
-  color: var(--status-warning);
-  box-shadow: inset 0 0 0 1px var(--status-warning);
-}
-
-.mod-item {
+.scores button {
   display: flex;
-  flex-direction: column;
+  gap: 16px;
+  min-height: 44px;
+  align-items: center;
+}
+.scores button:hover,
+.scores [aria-pressed='true'] {
+  color: var(--accent-ink);
+}
+.scores i {
+  height: 7px;
+  flex: 1;
+  background: var(--border-subtle);
+  border-radius: 6px;
+}
+.scores i span {
+  display: block;
+  border-radius: inherit;
+  height: 100%;
+  background: color-mix(in srgb, var(--accent) 70%, var(--bg-app));
+}
+.chevron {
+  color: var(--text-muted);
+}
+.scores [aria-pressed='true'] .chevron {
+  transform: rotate(90deg);
+}
+.scores b {
+  min-width: 54px;
+  text-align: right;
+}
+.scores small {
+  margin-left: auto;
+  color: var(--text-muted);
+  max-width: 62%;
+  overflow-wrap: anywhere;
+}
+.scores small.error {
+  color: var(--status-danger);
+}
+.detail,
+details {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+.evidence p,
+.detail span {
+  color: var(--text-secondary);
+  font-size: var(--small);
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+summary {
+  cursor: pointer;
+}
+.insp-footer {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+.review-actions {
+  display: flex;
+  gap: 6px;
+}
+.review-actions button {
+  padding-inline: 5px;
+  flex: auto;
+  font-size: var(--small);
   gap: 3px;
 }
-
-.mod-sub {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding-left: 44px;
-  font-size: 10.5px;
-  color: var(--text-muted);
+.review-actions svg {
+  width: 15px;
 }
-
-.mod-status-tag.st-matched { color: var(--status-success); }
-.mod-status-tag.st-semantic_only { color: var(--status-warning); }
-.mod-status-tag.st-error { color: var(--status-danger); }
-
-.seg-tabs {
-  display: inline-flex;
-  gap: 4px;
+@media (max-width: 1200px) {
+  .seg-tr .dot {
+    display: none;
+  }
+  .seg-tr,
+  .seg-thead {
+    padding: 9px 5px;
+    font-size: 12px;
+  }
 }
-
-.seg-tab {
-  padding: 2px 7px;
-  font-size: 11px;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  background: var(--bg-elevated);
+@media (max-width: 990px), (max-height: 590px) {
+  .mobile-score {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 18px;
+    width: 100%;
+    font-size: var(--small);
+    color: var(--accent-ink);
+  }
+  .inspector {
+    overflow: auto;
+    display: block;
+    padding: var(--gutter);
+  }
+  header {
+    margin-bottom: 24px;
+  }
+  .insp-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .studio-main,
+  .evidence {
+    overflow: visible;
+  }
+  aside {
+    margin-top: 10px;
+  }
+  .job-summary span {
+    display: none;
+  }
 }
-
-.seg-tab.active {
-  color: var(--text-primary);
-  background: var(--accent-soft);
-}
-
-.text-submeta {
-  display: flex;
-  gap: 14px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.semantic-note {
-  font-size: 11.5px;
-  color: var(--status-warning);
-  background: var(--status-warning-soft);
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-}
-
-.tr-hit {
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  border-radius: 2px;
-  padding: 0 2px;
-}
-
-.tr-expand {
-  grid-column: 1 / -1;
-  justify-self: start;
-}
-
-.rv-btn.current .kbd {
-  color: inherit;
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-.mod-label:hover { color: var(--accent-ink); text-decoration:underline; }
-.tr-expand { grid-column:1/-1; }
-.tr-block p { overflow-wrap:anywhere; white-space:pre-wrap; }
-@media(max-width: 560px) {
-  .section-head, .mod-sub, .review-actions { flex-wrap:wrap; }
-  .seg-table { overflow-x:auto; }
-  .seg-tr, .seg-thead { min-width:405px; }
-  .review-actions .kbd { display:none; }
-  .transcript { grid-template-columns:1fr; }
+@media (max-width: 600px) {
+  .inspector {
+    padding: 14px;
+  }
+  header a {
+    display: none;
+  }
+  .pair-heading h2 {
+    font-size: 16px;
+  }
+  header .btn {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+  .seg-tr,
+  .seg-thead {
+    grid-template-columns: 1fr 1fr 0.5fr 0.45fr;
+    gap: 4px;
+  }
+  .seg-tr span:first-child,
+  .seg-thead span:first-child,
+  .seg-tr .dot {
+    display: none;
+  }
+  .seg-tr span {
+    overflow-wrap: anywhere;
+  }
+  .seg-tab {
+    padding-inline: 7px;
+  }
+  .insp-footer,
+  .evidence {
+    padding: 10px 14px;
+  }
+  .evidence-tabs button {
+    height: 44px;
+  }
+  .scores {
+    margin: 2px 0 10px;
+  }
+  .score {
+    font-size: 32px;
+  }
+  .insp-footer {
+    gap: 8px;
+  }
+  .review-actions svg {
+    display: none;
+  }
 }
 </style>
