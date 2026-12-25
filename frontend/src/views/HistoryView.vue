@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Download, ExternalLink, RefreshCw, RotateCcw, Search, History, Plus } from 'lucide-vue-next'
+import { Download, ExternalLink, RefreshCw, RotateCcw, Search, History, Plus } from '@lucide/vue'
 import { useWorkspace } from '@/composables/useWorkspace'
 import { api } from '@/services/api'
 import type { JobRecord } from '@/types/api'

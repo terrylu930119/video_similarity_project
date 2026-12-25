@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { X } from 'lucide-vue-next'
+import { X } from '@lucide/vue'
 
 defineProps<{ title: string; wide?: boolean; busy?: boolean }>()
 const emit = defineEmits<{ close: [] }>()

@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+from core.model_store import model_snapshot
 from utils.gpu_utils import gpu_manager
 from utils.logger import logger
 
@@ -50,10 +51,8 @@ class VisualBackboneManager:
 
             from transformers import AutoModel
 
-            try:
-                model = AutoModel.from_pretrained(hf_id, local_files_only=True)
-            except Exception:
-                model = AutoModel.from_pretrained(hf_id)
+            model_path = model_snapshot(hf_id, ("config.json", "model.safetensors"))
+            model = AutoModel.from_pretrained(model_path, local_files_only=True)
 
             model = model.to(device).eval()
             if device.type == "cuda":

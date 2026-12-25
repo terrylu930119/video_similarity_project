@@ -192,6 +192,7 @@ benchmarks/independent_eval/**/*.csv
 benchmarks/independent_eval/**/download_log.json
 benchmarks/independent_eval/**/*run_meta.json
 .local_data/
+/model/
 node_modules/
 dist/
 /frontend/public/fonts/Anthropic*.woff2

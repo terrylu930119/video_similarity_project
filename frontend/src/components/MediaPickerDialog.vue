@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, Search } from 'lucide-vue-next'
+import { Check, Search } from '@lucide/vue'
 import StudioDialog from './StudioDialog.vue'
 import MediaThumb from '@/components/MediaThumb.vue'
 import { useWorkspace } from '@/composables/useWorkspace'

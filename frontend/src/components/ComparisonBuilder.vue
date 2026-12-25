@@ -11,7 +11,7 @@ import {
   X,
   ScanLine,
   ChevronDown,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import type { MediaItem } from '@/types/api'
 import { useIntake, type ImportKind, type Placement } from '@/composables/useIntake'
 import { useWorkspace } from '@/composables/useWorkspace'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Cpu, KeyRound, ShieldCheck, Trash2, SlidersHorizontal, Sun, Moon, Monitor } from 'lucide-vue-next'
+import { Cpu, KeyRound, ShieldCheck, Trash2, SlidersHorizontal, Sun, Moon, Monitor } from '@lucide/vue'
 import StudioDialog from '@/components/StudioDialog.vue'
 import { useTelemetry } from '@/composables/useTelemetry'
 import { useWorkspace } from '@/composables/useWorkspace'

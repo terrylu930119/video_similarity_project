@@ -13,7 +13,7 @@ import {
   ChartNoAxesColumn,
   Info,
   Download,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import TranscriptCompare from './TranscriptCompare.vue'
 import { api } from '@/services/api'
 import DualVideoStudio from '@/components/DualVideoStudio.vue'

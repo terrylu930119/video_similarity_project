@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
-import { ArrowLeftRight, FolderOpen, Library, Link2, Plus, X, Layers, Video } from 'lucide-vue-next'
+import { ArrowLeftRight, FolderOpen, Library, Link2, Plus, X, Layers, Video } from '@lucide/vue'
 import MediaThumb from './MediaThumb.vue'
 import type { MediaItem } from '@/types/api'
 import { formatDuration, sourceTypeLabel } from '@/utils/format'

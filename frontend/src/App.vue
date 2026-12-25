@@ -10,7 +10,7 @@ import {
   Sun,
   Monitor,
   SquarePlus,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { useStudioHistory } from '@/composables/useStudioHistory'
 import { useTelemetry } from '@/composables/useTelemetry'
 import { useTheme } from '@/composables/useTheme'

@@ -12,7 +12,9 @@
 
 ## 資料與驗證
 
-資料預設放在 `.local_data`，可用 `VSS_DATA_DIR` 指向獨立目錄。4.2 會重建特徵快取。重新匯入 4.1 本機媒體時，僅在舊檔可讀且完整雜湊相同時沿用原 ID。首次使用模型需要下載權重。
+資料預設放在 `.local_data`，可用 `VSS_DATA_DIR` 指向獨立目錄。4.2 會重建特徵快取。重新匯入 4.1 本機媒體時，僅在舊檔可讀且完整雜湊相同時沿用原 ID。
+
+首次使用模型時會將權重下載到專案根目錄的 `model/`。DINOv2-S 和多語 MPNet 依模型的 Hugging Face 名稱存放，Faster-Whisper 存放在 `model/faster-whisper/<模型大小>/`。下載完成後可離線載入。
 
 - [配對驗證結果與限制](benchmarks/RESULTS.md)
 - [瀏覽器工作流程測試](frontend/README.md)
@@ -20,13 +22,13 @@
 
 ## 系統需求、安裝與啟動
 
-- **環境需求**：Windows 10/11、Python 3.10+、Node.js 20+、FFmpeg 7.0+、NVIDIA CUDA（建議，無 GPU 可自動回退 CPU）。
+- **環境需求**：Windows 10/11 x64、Python 3.11–3.13、uv、Node.js 20+、FFmpeg 7.0+。Windows x64 安裝的 PyTorch 支援 CUDA 12.6，無 GPU 時可自動回退 CPU。
 - **安裝依賴**：
-  ```bash
-  python -m venv .venv
-  .venv/Scripts/python.exe -m pip install -r requirements.txt
+  ```powershell
+  uv sync --locked
   npm --prefix frontend ci
   ```
+  `uv sync --locked` 會依 `pyproject.toml` 與 `uv.lock` 建立或同步 `.venv`，並移除未宣告的套件。僅執行應用程式時可使用 `uv sync --locked --no-dev` 省略測試依賴。
 - **一鍵啟動（後端 `:8000` + 前端 `:5173`）**：
   ```bash
   python start_project.py

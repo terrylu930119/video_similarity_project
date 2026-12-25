@@ -10,6 +10,7 @@ from typing import Dict
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = PROJECT_ROOT / "model"
 LOCAL_DATA_DIR = Path(os.environ.get("VSS_DATA_DIR") or (PROJECT_ROOT / ".local_data"))
 DB_PATH = LOCAL_DATA_DIR / "app.db"
 CACHE_DIR = LOCAL_DATA_DIR / "feature_cache"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight } from '@lucide/vue'
 import type { ComparisonResult } from '@/types/api'
 import { transcriptExcerpt } from '@/utils/transcript'
 import { textRelationLabel } from '@/utils/format'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { FolderOpen, Play, Link2, RefreshCw, Search, Trash2, Upload, Film, Plus } from 'lucide-vue-next'
+import { FolderOpen, Play, Link2, RefreshCw, Search, Trash2, Upload, Film, Plus } from '@lucide/vue'
 import { useWorkspace } from '@/composables/useWorkspace'
 import StudioDialog from '@/components/StudioDialog.vue'
 import ImportDialog from '@/components/ImportDialog.vue'

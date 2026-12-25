@@ -16,6 +16,8 @@
 ## 常用驗證指令
 
 ```powershell
+uv sync --locked --group benchmark
+
 # 1. Corpus 基準與壓力穩定度測試
 .\.venv\Scripts\python.exe benchmarks\runner.py
 .\.venv\Scripts\python.exe benchmarks\stress_stability_bench.py

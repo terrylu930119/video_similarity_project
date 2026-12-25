@@ -11,7 +11,7 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { api } from '@/services/api'
 import type { ComparisonResult, MatchedSegment, StudioTimes } from '@/types/api'
 import { formatTimecode } from '@/utils/format'

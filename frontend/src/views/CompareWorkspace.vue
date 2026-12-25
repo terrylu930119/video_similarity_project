@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
-import { AlertTriangle, Download, Edit3, ChevronRight, Plus, RotateCcw, Search, Square } from 'lucide-vue-next'
+import { AlertTriangle, Download, Edit3, ChevronRight, Plus, RotateCcw, Search, Square } from '@lucide/vue'
 import ComparisonBuilder from '@/components/ComparisonBuilder.vue'
 import MediaThumb from '@/components/MediaThumb.vue'
 import ResultInspector from '@/components/ResultInspector.vue'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { FileVideo } from 'lucide-vue-next'
+import { FileVideo } from '@lucide/vue'
 import { api } from '@/services/api'
 
 const props = withDefaults(defineProps<{ mediaId?: string | null; iconSize?: number }>(), {

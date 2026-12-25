@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { X } from 'lucide-vue-next'
+import { X } from '@lucide/vue'
 import DualVideoStudio from '@/components/DualVideoStudio.vue'
 import type { ComparisonResult, MatchedSegment, StudioTimes } from '@/types/api'
 import { matchTypeClass, matchTypeLabel, reviewStatusClass, reviewStatusLabel } from '@/utils/format'

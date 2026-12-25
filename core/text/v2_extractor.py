@@ -13,16 +13,57 @@ from __future__ import annotations
 
 import re
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from collections import defaultdict
 from difflib import SequenceMatcher
 
 import numpy as np
 import torch
+from backend.config import MODEL_DIR
+from core.model_store import model_snapshot
 from utils.gpu_utils import gpu_manager
 from utils.logger import logger
 from core.text.utils import is_meaningful_text, is_excessive_repetition, is_hallucination_phrase
 from core.visual.v2_alignment import calibrate_cosine
+
+
+EMBEDDER_REPO = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
+EMBEDDER_FILES = (
+    "config.json",
+    "config_sentence_transformers.json",
+    "model.safetensors",
+    "modules.json",
+    "sentence_bert_config.json",
+    "sentencepiece.bpe.model",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "1_Pooling/config.json",
+)
+
+
+def _whisper_model_path(model_size: str) -> Path:
+    local_path = Path(model_size)
+    if local_path.is_dir():
+        if not (local_path / "tokenizer.json").is_file():
+            raise FileNotFoundError(f"Missing Faster-Whisper tokenizer: {local_path / 'tokenizer.json'}")
+        return local_path
+
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub.utils import validate_repo_id
+
+    validate_repo_id(model_size)
+    repo_id = model_size if "/" in model_size else _MODELS.get(model_size)
+    if repo_id is None:
+        raise ValueError(f"Unknown Faster-Whisper model: {model_size}")
+
+    return model_snapshot(
+        repo_id,
+        ("config.json", "model.bin", "tokenizer.json", "vocabulary.*"),
+        local_dir=MODEL_DIR / "faster-whisper" / model_size,
+        optional_files=("preprocessor_config.json",),
+    )
 
 
 class TextModelManager:
@@ -42,11 +83,12 @@ class TextModelManager:
             device = "cuda" if gpu_manager.get_device().type == "cuda" else "cpu"
             compute_type = "int8_float16" if device == "cuda" else "int8"
             logger.info(f"[TextV2] Loading Faster-Whisper '{model_size}' ({compute_type}) on {device}...")
+            model_path = str(_whisper_model_path(model_size))
             try:
-                base = WhisperModel(model_size, device=device, compute_type=compute_type)
+                base = WhisperModel(model_path, device=device, compute_type=compute_type)
             except Exception:
                 fallback_ct = "float16" if device == "cuda" else "int8"
-                base = WhisperModel(model_size, device=device, compute_type=fallback_ct)
+                base = WhisperModel(model_path, device=device, compute_type=fallback_ct)
             pipe = BatchedInferencePipeline(model=base)
             self._whisper_pipelines[model_size] = pipe
             logger.info(f"[TextV2] Faster-Whisper '{model_size}' ready.")
@@ -60,10 +102,8 @@ class TextModelManager:
             gpu_manager.initialize()
             device = "cuda" if gpu_manager.get_device().type == "cuda" else "cpu"
             logger.info(f"[TextV2] Loading SentenceTransformer on {device}...")
-            try:
-                model = SentenceTransformer("paraphrase-multilingual-mpnet-base-v2", device="cpu", local_files_only=True)
-            except Exception:
-                model = SentenceTransformer("paraphrase-multilingual-mpnet-base-v2", device="cpu")
+            model_path = model_snapshot(EMBEDDER_REPO, EMBEDDER_FILES)
+            model = SentenceTransformer(str(model_path), device="cpu", local_files_only=True)
             if device == "cuda":
                 model = model.to("cuda").half()
             model.eval()
