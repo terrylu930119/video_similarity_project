@@ -68,4 +68,4 @@ python benchmarks/replay.py "$work/old" --engine "$work/original"
 python benchmarks/replay.py "$work/new"
 ```
 
-每輪請使用新名稱或乾淨的工作目錄，避免混用既有樣本和特徵。完成後可清理本輪工作目錄。瀏覽器步驟見 [前端測試說明](../frontend/README.md)。
+每輪請使用新名稱或乾淨的工作目錄，避免混用既有樣本和特徵。完成後可清理本輪工作目錄。

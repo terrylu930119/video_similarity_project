@@ -1,6 +1,6 @@
 # Video Similarity Studio V4.2 — API 整合指南
 
-所有端點皆掛載於 `/api` 前綴下（預設 `http://127.0.0.1:8000/api`，前端開發模式由 Vite proxy 轉發，可透過 `VITE_API_TARGET` 環境變數覆寫）。透過 `VSS_DATA_DIR` 可指定獨立資料庫與快取目錄。
+API 端點的預設前綴為 `http://127.0.0.1:8000/api`，互動式文件位於 `http://127.0.0.1:8000/docs`。透過 `VSS_DATA_DIR` 可指定獨立資料庫與快取目錄。
 
 ## 1. 媒體庫 (`/api/media`)
 
